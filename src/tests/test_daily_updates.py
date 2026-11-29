@@ -115,8 +115,10 @@ class EvaluationTests(unittest.TestCase):
         snapshot = capture(engine, start, end, event_limit=2)
         self.assertEqual([row['rating'] for row in snapshot['events']], [9, 8])
         self.assertEqual([row['user_id'] for row in snapshot['users']], ['u'])
-        self.assertEqual(snapshot['sampling']['event_partitions']['heldout_and_tail'],
+        self.assertEqual(snapshot['sampling']['event_partitions']['heldout'],
                          {'retained': 2, 'capped': True})
+        self.assertEqual(snapshot['sampling']['event_partitions']['attribution_tail'],
+                         {'retained': 0, 'capped': False})
         self.assertEqual(snapshot['sampling']['event_partitions']['history']['retained'], 0)
 
 
