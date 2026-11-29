@@ -1,13 +1,13 @@
 """One fixed promotion policy shared by training and automatic deployment."""
 import math
 
-POLICY = 'ndcg20-coverage-v3'
+POLICY = 'ndcg20-coverage-v4'
+# An explicit quality-versus-coverage choice, in absolute NDCG units (0 to 1).
+MAX_NDCG_LOSS_WITH_COVERAGE = 0.005
 
 
-def coverage_tie_break(comparison):
-    """No accuracy-loss allowance: coverage requires a nonnegative ranking bound.
-
-    Require a positive paired 95% lower bound on SVD coverage gain, at least 100
+def proven_coverage_gain(comparison):
+    """Require a positive paired 95% lower bound on SVD coverage gain, at least 100
     coverage users, and nonzero ranking quality. More training rows or catalog
     diversity alone cannot authorize promotion.
     """
@@ -29,9 +29,12 @@ def rejection_reasons(comparison, drift, min_users=100):
     if comparison.get('groups', {}).get('all', {}).get('users', 0) < max(100, min_users):
         reasons.append('Insufficient held-out users with eligible positive ratings')
     lower = comparison.get('paired_delta_lower_95')
-    if (lower is None or not math.isfinite(lower) or lower < 0
-            or (lower == 0 and not coverage_tie_break(comparison))):
-        reasons.append('Need a positive NDCG improvement lower bound, or a nonnegative bound plus a proven SVD coverage gain')
+    ranking_passes = (isinstance(lower, (int, float)) and math.isfinite(lower)
+                      and (lower > 0 or (lower >= -MAX_NDCG_LOSS_WITH_COVERAGE
+                                         and proven_coverage_gain(comparison))))
+    if not ranking_passes:
+        reasons.append('Need a positive NDCG improvement lower bound, or a bound at least '
+                       f'-{MAX_NDCG_LOSS_WITH_COVERAGE} plus a proven full-cohort SVD coverage gain')
     latency = comparison.get('candidate_p95_ms')
     if latency is None or not math.isfinite(latency) or latency >= 600 or latency < 0:
         reasons.append('Candidate inference check exceeds 600ms or has no valid samples')

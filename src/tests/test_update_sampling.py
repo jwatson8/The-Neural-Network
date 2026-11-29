@@ -98,7 +98,7 @@ def test_coverage_cannot_bypass_quality_data_or_latency_guards(problem):
     comparison, _, _, _ = coverage_comparison()
     drift = {k: {'status': 'no_drift'} for k in ('events', 'ratings')}
     if problem == 'accuracy_loss':
-        comparison['paired_delta_lower_95'] = -.00001
+        comparison['paired_delta_lower_95'] = -.005001
     elif problem == 'uncertain_gain':
         comparison['coverage']['svd_gain_lower_95'] = 0
     elif problem == 'no_gain':
@@ -114,6 +114,27 @@ def test_coverage_cannot_bypass_quality_data_or_latency_guards(problem):
     else:
         comparison.pop('coverage')
     assert rejection_reasons(comparison, drift)
+
+
+@pytest.mark.parametrize('lower', [-.005, -.0033, 0])
+def test_approved_noninferiority_margin_requires_proven_full_cohort_gain(lower):
+    comparison, _, _, _ = coverage_comparison()
+    comparison['paired_delta_lower_95'] = lower
+    drift = {k: {'status': 'no_drift'} for k in ('events', 'ratings')}
+    assert rejection_reasons(comparison, drift) == []
+    no_gain = copy.deepcopy(comparison)
+    no_gain['coverage']['svd_gain_lower_95'] = 0
+    assert rejection_reasons(no_gain, drift)
+    partial = copy.deepcopy(comparison)
+    partial['coverage']['users'] = 100
+    assert rejection_reasons(partial, drift)
+
+
+@pytest.mark.parametrize('lower', [-.005001, float('nan'), float('-inf'), None])
+def test_coverage_gain_never_overrides_excess_or_missing_ranking_loss(lower):
+    comparison, _, _, _ = coverage_comparison()
+    comparison['paired_delta_lower_95'] = lower
+    assert rejection_reasons(comparison, {k: {'status': 'no_drift'} for k in ('events', 'ratings')})
 
 
 def test_coverage_uses_identical_deterministic_active_user_cohort():
@@ -181,6 +202,7 @@ def test_evaluate_archives_incomplete_report_and_never_switches_model(tmp_path):
     retained = list((tmp_path / 'retained-attempts').glob('*/report.json'))
     assert len(retained) == 1 and json.loads(retained[0].read_text()) == result
     assert fresh['attempt_id'] != result['attempt_id']
+    assert fresh['policy_parameters'] == {'max_ndcg_loss_with_coverage': .005}
     assert digest(tmp_path / 'model.joblib') == before
     from src.model_updates.daily import load_replay
     saved, provenance = load_replay(tmp_path, day)
