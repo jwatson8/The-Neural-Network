@@ -33,6 +33,13 @@ compose=(docker compose -p the-neural-network)
 if [[ "$live" == true ]]; then compose+=(--profile live); fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build api
+# A legacy registry may have been created by another account or root. Only this
+# directory needs writer ownership; immutable artifacts and the API's read-only
+# mount remain unchanged. Verify with the updater's actual container identity.
+"${compose[@]}" run --rm --no-deps -T --interactive=false --user 0:0 --entrypoint python \
+  daily-model-updater deployment/prepare_model_storage.py --owner-uid "$LOCAL_UID" </dev/null
+"${compose[@]}" run --rm --no-deps -T --interactive=false --entrypoint python \
+  daily-model-updater deployment/prepare_model_storage.py --check </dev/null
 if [[ "$live" == true ]]; then
   "${compose[@]}" run --rm --no-deps -T --interactive=false cold-start-worker python -c '
 import os

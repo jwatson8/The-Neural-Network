@@ -87,3 +87,12 @@ class AutomaticTests(unittest.TestCase):
         context = audit.monitoring_context({'monitoring_runs': [bucket, bucket]})
         self.assertTrue(context['overlapping_buckets'])
         self.assertIsNone(context['positive_rating_fraction'])
+
+    def test_audit_keeps_explicit_noninferiority_margin(self):
+        report = eligible_report()
+        report['policy_parameters'] = {'max_ndcg_loss_with_coverage': .005}
+        with patch.object(audit.model_logs, 'get', return_value=None), \
+             patch.object(audit.model_logs, 'create_test') as create:
+            audit.record(report, 'comparison', 'eligible')
+        self.assertEqual(create.call_args.kwargs['test_result']['policy_parameters'],
+                         report['policy_parameters'])
