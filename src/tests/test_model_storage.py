@@ -1,7 +1,5 @@
 """Registry setup changes one directory, preserving artifact bytes and identity."""
 import os
-from pathlib import Path
-
 import pytest
 
 from deployment.prepare_model_storage import check, prepare, registry_directory

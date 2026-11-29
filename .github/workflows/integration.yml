@@ -66,6 +66,10 @@ jobs:
         run: |
           export LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)
           docker compose run --rm --no-deps -T --interactive=false --user 0:0 --entrypoint python daily-model-updater -c 'import os; from pathlib import Path; p=Path("/artifacts/models"); p.mkdir(exist_ok=True); os.chown(p,0,0); p.chmod(0o755)' </dev/null
+          if docker compose run --rm --no-deps -T --interactive=false --entrypoint python daily-model-updater deployment/prepare_model_storage.py --check </dev/null; then
+            echo 'Expected the non-root writer to reject the legacy directory' >&2
+            exit 1
+          fi
           docker compose run --rm --no-deps -T --interactive=false --user 0:0 --entrypoint python daily-model-updater deployment/prepare_model_storage.py --owner-uid "$LOCAL_UID" </dev/null
           docker compose run --rm --no-deps -T --interactive=false --entrypoint python daily-model-updater deployment/prepare_model_storage.py --check </dev/null
       - name: Test fixed-data bootstrap in the isolated CI database
