@@ -22,6 +22,8 @@ Use the database interaction `model_logs.search(test_type='daily_comparison_v1')
 
 Run the existing GitHub deployment workflow on `main`. Compose now starts `daily-model-updater` alongside the existing services. It uses the same image as the API, with a 1-CPU/2-GB limit and one numerical-computing thread. There is no Docker socket inside this container. The deployment sets its UID/GID to the deployment account so it can write `artifacts/`.
 
+Deployment runs `deployment/prepare_model_storage.py --owner-uid <deployment UID>` once as container root to prepare only `artifacts/models/`: the directory owner becomes the deployment writer, its group matches `artifacts/`, and mode 2775 preserves shared-group inheritance. It does not recursively change ownership or modify existing models. A separate check runs as the actual non-root updater and verifies create/rename/read/delete access. Every daily command repeats this write check before training. The API artifact mount stays read-only. CI reproduces an unwritable root-owned registry before testing this repair and the model swap.
+
 The old independent container scheduler is disabled in Compose. GitHub's persisted elapsed-hour scheduler is the only automatic trigger; use the repository variable `AUTOMATIC_MODEL_PROMOTION_ENABLED` to pause it. Calendar-day windows use America/New_York and correctly handle 23/25-hour days. A completed day and its one-hour attribution tail must have elapsed before evaluation.
 
 ```bash

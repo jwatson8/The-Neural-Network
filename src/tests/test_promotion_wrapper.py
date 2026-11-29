@@ -11,7 +11,7 @@ CANDIDATE = 'c' * 64
 CHAMPION = 'a' * 64
 
 
-@pytest.mark.parametrize('failure', ['', 'load', 'smoke', 'rollback'])
+@pytest.mark.parametrize('failure', ['', 'load', 'smoke', 'rollback', 'storage'])
 def test_wrapper_finishes_only_verified_activation(tmp_path, failure):
     deployment = tmp_path / 'deployment'
     deployment.mkdir()
@@ -45,6 +45,9 @@ elif 'exec' in args:
         print('baseline-v1')
     else:
         sys.exit('Unexpected verification command')
+elif 'deployment/prepare_model_storage.py' in args:
+    if failure == 'storage':
+        sys.exit('Model storage not writable')
 elif 'src.model_updates.promotion' in args:
     command = args[args.index('src.model_updates.promotion') + 1:]
     with Path('transactions').open('a') as stream:
@@ -63,6 +66,11 @@ else:
                           'FAKE_PROMOTION_FAILURE': failure},
         capture_output=True, text=True, timeout=10,
     )
+    if failure == 'storage':
+        assert result.returncode != 0
+        assert not (tmp_path / 'transactions').exists()
+        assert 'Model storage not writable' in result.stderr
+        return
     actions = (tmp_path / 'transactions').read_text().splitlines()
     assert actions[0] == 'stage 2026-01-03 --bootstrap-version baseline-v1'
     assert 'restart' not in (tmp_path / 'calls').read_text()

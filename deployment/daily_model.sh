@@ -17,6 +17,7 @@ api_id=$(docker compose -p the-neural-network ps -q api)
 export DAILY_MODEL_IMAGE=$(docker inspect --format '{{.Config.Image}}' "$api_id")
 compose=(docker compose -p the-neural-network)
 tool() { "${compose[@]}" run --rm --no-deps -T --interactive=false --entrypoint python daily-model-updater "$@" </dev/null; }
+tool deployment/prepare_model_storage.py --check
 if [[ "$action" == run ]]; then
   tool -m src.model_updates.daily --day "$day"
   exit
