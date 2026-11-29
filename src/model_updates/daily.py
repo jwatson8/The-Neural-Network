@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 import gzip
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -80,7 +81,7 @@ def merge_catalog(original, fresh, key):
 
 
 def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, retry_failed=False,
-        retry_incomplete=False):
+        retry_incomplete=False, retry_retained=False):
     artifacts = Path(artifacts)
     run_dir = artifacts / 'daily' / day.isoformat()
     run_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -89,12 +90,14 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
         previous = json.loads(report_path.read_text())
         status = previous.get('status')
         may_retry = ((retry_failed and status == 'failed')
-                     or (retry_incomplete and status in ('failed', 'insufficient_data')))
+                     or (retry_incomplete and status in ('failed', 'insufficient_data'))
+                     or (retry_retained and status == 'retain_champion'))
         if not may_retry:
             return previous  # Completed decisions are immutable, even when retained.
         if (run_dir / 'promotion.json').exists() or (artifacts / 'promotion-pending.json').exists():
             raise ValueError('Cannot retry a failed run with a promotion transaction')
-        archived = artifacts / ('failed-attempts' if status == 'failed' else 'incomplete-attempts')
+        archived = artifacts / {'failed': 'failed-attempts', 'insufficient_data': 'incomplete-attempts',
+                                'retain_champion': 'retained-attempts'}[status]
         archived.mkdir(exist_ok=True)
         run_dir.rename(archived / (day.isoformat() + '-' + uuid4().hex))
     if (artifacts / 'promotion-pending.json').exists():
@@ -168,9 +171,13 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
         else:
             report['stage'] = 'train_and_compare'
             baseline = [e for e in history if start - timedelta(days=7) <= utc(e['timestamp'])]
+            raw_baseline = snapshot.get('drift_baseline')
+            baseline_events = raw_baseline['events'] if raw_baseline is not None else baseline
+            baseline_ratings = (raw_baseline['ratings'] if raw_baseline is not None else
+                                [e for e in baseline if e['event_type'] == 'rating'])
             report['drift'] = {
-                'events': detect_event_type_drift(baseline, heldout),
-                'ratings': detect_rating_drift([e for e in baseline if e['event_type'] == 'rating'],
+                'events': detect_event_type_drift(baseline_events, heldout),
+                'ratings': detect_rating_drift(baseline_ratings,
                                               [e for e in heldout if e['event_type'] == 'rating'])}
             for drift_result in report['drift'].values():
                 log_drift_result(drift_result)
@@ -185,7 +192,9 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
             joblib.dump(candidate, run_dir / 'evaluation.joblib')
             profiles = [p for p in snapshot['profiles'] if utc(p['updated_at']) < start]
             active_users = {e['user_id'] for e in heldout} | {s['user_id'] for s in snapshot['serves']}
-            report['comparison'] = compare(champion, candidate, history, heldout,
+            mask_history = history + [dict(user_id=user, movie_id=movie)
+                for user, movies in snapshot.get('history_exclusions', {}).items() for movie in movies]
+            report['comparison'] = compare(champion, candidate, mask_history, heldout,
                                             profiles, min_users=min_users, active_users=active_users)
             result = report['comparison']
             reasons = rejection_reasons(result, report['drift'], min_users)
@@ -239,10 +248,14 @@ def main():
     parser.add_argument('--retry-failed', action='store_true', help='Archive a failed attempt before retrying; never replace a completed decision')
     parser.add_argument('--retry-incomplete', action='store_true',
                         help='Archive failed/insufficient-data attempts before reevaluating; preserve completed decisions')
+    parser.add_argument('--retry-retained', action='store_true',
+                        help='Explicitly archive an unpromoted retain_champion decision and run a new attempt')
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
     try:
         result = run(args.day, args.artifacts, args.data, min_users=args.min_users,
-                     retry_failed=args.retry_failed, retry_incomplete=args.retry_incomplete)
+                     retry_failed=args.retry_failed, retry_incomplete=args.retry_incomplete,
+                     retry_retained=args.retry_retained)
     except Exception as error:
         print(json.dumps({'status': 'failed', 'error_type': type(error).__name__,
                           'report': str(args.artifacts / 'daily' / str(args.day) / 'report.json')}))

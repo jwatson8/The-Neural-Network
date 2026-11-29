@@ -64,9 +64,10 @@ def test_late_history_is_filtered_before_the_sampling_limit(database):
                 event_time=start - timedelta(minutes=minute), stored_at=start + timedelta(minutes=1)))
         session.commit()
     snapshot = capture(database, start, end, event_limit=2)
-    assert len(snapshot['events']) == 2
+    assert len(snapshot['events']) == 1  # The two eligible minutes belong to the same movie.
     assert all(utc(e['stored_at']) < start for e in snapshot['events'])
-    assert snapshot['sampling']['event_partitions']['history'] == {'retained': 2, 'capped': False}
+    assert snapshot['sampling']['event_partitions']['history_seed'] == {'retained': 2, 'capped': False}
+    assert snapshot['sampling']['event_partitions']['history'] == {'retained': 1, 'capped': False}
 
 
 def coverage_comparison():
@@ -158,3 +159,12 @@ def test_evaluate_archives_incomplete_report_and_never_switches_model(tmp_path):
     assert json.loads(archived[0].read_text()) == old
     assert not (tmp_path / 'model-activation.json').exists()
     assert run(day, tmp_path, data, {}, retry_incomplete=True) == result
+    with patch('src.model_updates.daily.log_drift_result'):
+        fresh = run(day, tmp_path, data, snapshot, retry_retained=True)
+    retained = list((tmp_path / 'retained-attempts').glob('*/report.json'))
+    assert len(retained) == 1 and json.loads(retained[0].read_text()) == result
+    assert fresh['attempt_id'] != result['attempt_id']
+    assert digest(tmp_path / 'model.joblib') == before
+    (tmp_path / 'promotion-pending.json').write_text('{}')
+    with pytest.raises(ValueError, match='promotion transaction'):
+        run(day, tmp_path, data, snapshot, retry_retained=True)

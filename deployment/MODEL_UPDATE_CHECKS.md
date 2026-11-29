@@ -2,7 +2,7 @@
 
 Run these Linux commands on the VM after CI passes and the updated code is deployed.
 The GitHub **Model operations and evidence** workflow offers `status`, `evaluate`,
-and `update` for the same checks without SSH. `evaluate` never activates a model.
+`reevaluate`, and `update` for the same checks without SSH. Evaluation actions never activate a model.
 
 ## 1. Record the serving model
 
@@ -29,6 +29,9 @@ its snapshot. Existing completed quality decisions are retained. Check the outpu
 
 - `counts.fresh_day_events` and `heldout_ratings`: the test day must have labels.
 - `snapshot_sampling.event_partitions`: history, heldout and attribution tail are separate.
+- `snapshot_sampling.training_history`: selected users, distinct-movie budget, raw scan caps,
+  and the number with at least ten retained movies. This is a training-input diagnostic;
+  `comparison.coverage` measures actual model SVD eligibility on the active-user cohort.
 - `comparison.groups.all`: at least 100 eligible users plus both models' NDCG/Recall.
 - `comparison.coverage`: same-user SVD fractions and lower bound on gain.
 - `drift`, `reason` and `reasons`: why a candidate was accepted or rejected.
@@ -36,6 +39,19 @@ its snapshot. Existing completed quality decisions are retained. Check the outpu
 `awaiting_approval` with `eligible_for_manual_promotion: true` means the measured
 candidate passed the policy. The legacy status name also applies to automatic
 promotion. A healthy job with `retain_champion` or `insufficient_data` is not an update.
+
+If this day already has a rejection and you have intentionally changed the pipeline,
+explicitly start a new attempt without erasing that decision:
+
+```sh
+bash deployment/daily_model.sh reevaluate "$DAY"
+```
+
+The old rejected report and inputs move together to `artifacts/retained-attempts/`.
+This does not replace a candidate that already qualified or a promotion transaction.
+Training cohort selection uses pre-day data only. Histories span available prior
+records, bounded to 3,000 raw records and 20 distinct movies per selected user.
+Watch minutes are compacted for training; raw traffic distributions are used for drift.
 
 ## 3. Attempt promotion while recording continuity
 
