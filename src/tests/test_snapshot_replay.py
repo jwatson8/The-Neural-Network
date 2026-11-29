@@ -37,3 +37,21 @@ def test_replay_refuses_changed_inputs_and_non_rejections(tmp_path, problem):
         (directory / 'report.json').write_text(json.dumps(report))
     with pytest.raises(ValueError):
         load_replay(tmp_path, day)
+
+
+def test_repeated_replay_preserves_original_capture_provenance(tmp_path):
+    day = date(2026, 1, 3)
+    directory = tmp_path / 'daily' / day.isoformat()
+    directory.mkdir(parents=True)
+    (tmp_path / 'model.joblib').write_bytes(b'champion')
+    payload = b'{"events": []}'
+    with gzip.open(directory / 'snapshot.json.gz', 'wb') as stream:
+        stream.write(payload)
+    original = dict(attempt_id='original', git_commit_sha='capture-commit')
+    report = dict(status='retain_champion', champion_sha256=digest(tmp_path / 'model.joblib'),
+                  snapshot_sha256=hashlib.sha256(payload).hexdigest(), attempt_id='first-replay',
+                  git_commit_sha='replay-commit', replayed_from=original)
+    (directory / 'report.json').write_text(json.dumps(report))
+    _, provenance = load_replay(tmp_path, day)
+    assert provenance['attempt_id'] == 'first-replay'
+    assert provenance['prior_replay'] == original

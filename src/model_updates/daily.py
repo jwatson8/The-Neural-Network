@@ -22,7 +22,7 @@ from src.model_updates.evaluation import compare, production_report
 from src.service.model_adapter import validate_model, recommend
 from src.data_quality.drift import detect_event_type_drift, detect_rating_drift
 from src.data_quality.quality_logging import log_drift_result
-from src.model_updates.policy import rejection_reasons, POLICY
+from src.model_updates.policy import rejection_reasons, POLICY, MAX_NDCG_LOSS_WITH_COVERAGE
 from src.model_updates.audit import monitoring_context
 from src.model_updates.provenance import training_code, retain_original_data
 
@@ -163,6 +163,7 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
             report['production']['scope'] = 'Bounded snapshot; counts and costs are not full-day totals. Use monitoring_runs for production reporting.'
         report['monitoring_context'] = monitoring_context(snapshot)
         report['policy'] = POLICY
+        report['policy_parameters'] = dict(max_ndcg_loss_with_coverage=MAX_NDCG_LOSS_WITH_COVERAGE)
         report['counts'] = dict(history=len(history), heldout=len(heldout), fresh_day_events=len(fresh))
         report['counts'].update(
             heldout_ratings=sum(e['event_type'] == 'rating' for e in heldout),
@@ -233,7 +234,7 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
 def summary(report):
     """Operator-facing results without user IDs or raw snapshot payloads."""
     result = {key: report.get(key) for key in (
-        'day', 'status', 'stage', 'policy', 'counts', 'candidate_training_seconds',
+        'day', 'status', 'stage', 'policy', 'policy_parameters', 'counts', 'candidate_training_seconds',
         'eligible_for_manual_promotion', 'reason', 'reasons', 'comparison', 'snapshot_sampling', 'replayed_from')}
     result['drift'] = {key: {field: value.get(field) for field in (
         'status', 'baseline_size', 'recent_size', 'drift_score')}
@@ -259,6 +260,8 @@ def load_replay(artifacts, day):
     provenance = dict(attempt_id=report.get('attempt_id'),
         git_commit_sha=report.get('git_commit_sha'), snapshot_sha256=report['snapshot_sha256'],
         captured_at=snapshot.get('captured_at'))
+    if report.get('replayed_from') is not None:
+        provenance['prior_replay'] = report['replayed_from']
     return snapshot, provenance
 
 
