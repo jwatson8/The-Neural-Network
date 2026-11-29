@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 from src.database.models import (StreamEvent, User, Movie, RecommendationServe,
                                  LLMUsage, ColdStartProfile, LicensingCost, MonitoringRun)
 from src.database.schemas import StreamEventCreate
+from src.model_updates.user_history import collect
 
 
 def utc(value):
@@ -25,14 +26,14 @@ def window(day):
 
 
 def capture(engine, start, end, limit=500000, event_limit=100000, telemetry_limit=20000,
-            tail_limit=20000):
+            tail_limit=20000, history_user_limit=5000, history_movie_limit=20,
+            history_scan_limit=3000):
     """One consistent PostgreSQL snapshot, including a 60-minute attribution tail.
 
-    Keep the fixed original dataset plus seven days of recent history and one
-    held-out day. History, held-out labels, and the attribution tail have separate
-    budgets: traffic after midnight must never evict the evaluation day's labels.
-    Filter training availability before capping history so late arrivals cannot
-    crowd out eligible records. This remains a newest-first bounded sample.
+    Choose a bounded training cohort from a seven-day pre-cutoff seed, then read
+    richer per-user histories. Held-out labels and attribution tail have separate
+    budgets. Raw seed distributions and common history exclusions are retained
+    separately: compaction must not change drift proportions or hide seen items.
     User/profile metadata is restricted to selected interactions, not all accounts.
     SQLite is supported for offline integration tests.
     """
@@ -43,25 +44,47 @@ def capture(engine, start, end, limit=500000, event_limit=100000, telemetry_limi
             raise ValueError('Snapshot limits must be positive')
         history_start = start - timedelta(days=7)
         snapshot = {'events': []}
-        sampling = dict(policy='independent-windows-v2',
-                        history_start=history_start.isoformat(), event_limit_per_partition=event_limit,
+        sampling = dict(policy='bounded-user-histories-v3',
+                        cohort_seed_start=history_start.isoformat(), event_limit_per_partition=event_limit,
                         attribution_tail_limit=min(tail_limit, event_limit),
                         history_requires_stored_before=start.isoformat(),
                         telemetry_limit=telemetry_limit, selection='newest first by timestamp then primary key',
                         event_partitions={}, telemetry={})
-        windows = [('history', history_start, start, event_limit),
+        seed = []
+        windows = [('history_seed', history_start, start, event_limit),
                    ('heldout', start, end, event_limit),
                    ('attribution_tail', end, end + timedelta(hours=1), min(tail_limit, event_limit))]
         for name, first, last, cap in windows:
             query = select(StreamEvent).where(StreamEvent.event_time >= first, StreamEvent.event_time < last)
-            if name == 'history':
+            if name == 'history_seed':
                 query = query.where(StreamEvent.stored_at < start)
             query = query.order_by(StreamEvent.event_time.desc(), StreamEvent.event_id.desc())
             rows = session.exec(query.limit(min(cap, limit) + 1)).all()
             if len(rows) > limit:
                 raise ValueError('events exceeds configured hard limit')
             sampling['event_partitions'][name] = dict(retained=min(len(rows), cap), capped=len(rows) > cap)
-            snapshot['events'].extend(row.model_dump(mode='json') for row in rows[:cap])
+            if name == 'history_seed':
+                seed = rows[:cap]
+            else:
+                snapshot['events'].extend(row.model_dump(mode='json') for row in rows[:cap])
+        # Store only the fields needed to repeat these raw-distribution checks.
+        snapshot['drift_baseline'] = dict(
+            events=[{'event_type': row.event_type} for row in seed],
+            ratings=[{'rating': row.rating} for row in seed if row.event_type == 'rating'])
+        excluded = {}
+        for row in seed:
+            if row.movie_id:
+                excluded.setdefault(row.user_id, set()).add(row.movie_id)
+        snapshot['history_exclusions'] = {user: sorted(movies) for user, movies in excluded.items()}
+        history, history_metadata = collect(session, seed, start, min(event_limit, limit),
+            user_limit=history_user_limit, movie_limit=history_movie_limit, scan_limit=history_scan_limit)
+        sampling['training_history'] = history_metadata
+        sampling['event_partitions']['history'] = dict(retained=len(history), capped=bool(
+            sampling['event_partitions']['history_seed']['capped']
+            or history_metadata['selected_users'] < history_metadata['cohort_population_users']
+            or history_metadata['users_with_capped_scan'] or history_metadata['users_filling_movie_budget']))
+        snapshot['events'] = history + snapshot['events']
+        del seed
         user_ids = sorted({row['user_id'] for row in snapshot['events']})
         snapshot['users'], snapshot['profiles'] = [], []
         # Bound SQL parameter counts as well as Python memory.
