@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 action=${1:-run}
 day=${2:-$(TZ=America/New_York date -d yesterday +%F)}
 [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || exit 1
-[[ "$action" == run || "$action" == auto || "$action" == promote || "$action" == rollback || "$action" == register || "$action" == register-champion ]] || exit 1
+[[ "$action" == run || "$action" == evaluate || "$action" == auto || "$action" == promote || "$action" == rollback || "$action" == register || "$action" == register-champion ]] || exit 1
 exec 9>.deployment.lock
 flock -n 9 || { echo 'Code deployment is running'; exit 1; }
 exec 8>artifacts/.daily.lock
@@ -19,6 +19,11 @@ compose=(docker compose -p the-neural-network)
 tool() { "${compose[@]}" run --rm --no-deps -T --interactive=false --entrypoint python daily-model-updater "$@" </dev/null; }
 if [[ "$action" == run ]]; then
   tool -m src.model_updates.daily --day "$day"
+  exit
+fi
+if [[ "$action" == evaluate ]]; then
+  # Refresh an incomplete snapshot without touching the serving model or activating it.
+  tool -m src.model_updates.daily --day "$day" --retry-incomplete
   exit
 fi
 if [[ "$action" == register ]]; then

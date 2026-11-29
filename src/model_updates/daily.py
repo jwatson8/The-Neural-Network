@@ -79,18 +79,22 @@ def merge_catalog(original, fresh, key):
     return result
 
 
-def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, retry_failed=False):
+def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, retry_failed=False,
+        retry_incomplete=False):
     artifacts = Path(artifacts)
     run_dir = artifacts / 'daily' / day.isoformat()
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     report_path = run_dir / 'report.json'
     if report_path.exists():
         previous = json.loads(report_path.read_text())
-        if not retry_failed or previous.get('status') != 'failed':
+        status = previous.get('status')
+        may_retry = ((retry_failed and status == 'failed')
+                     or (retry_incomplete and status in ('failed', 'insufficient_data')))
+        if not may_retry:
             return previous  # Completed decisions are immutable, even when retained.
         if (run_dir / 'promotion.json').exists() or (artifacts / 'promotion-pending.json').exists():
             raise ValueError('Cannot retry a failed run with a promotion transaction')
-        archived = artifacts / 'failed-attempts'
+        archived = artifacts / ('failed-attempts' if status == 'failed' else 'incomplete-attempts')
         archived.mkdir(exist_ok=True)
         run_dir.rename(archived / (day.isoformat() + '-' + uuid4().hex))
     if (artifacts / 'promotion-pending.json').exists():
@@ -155,6 +159,10 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
         report['monitoring_context'] = monitoring_context(snapshot)
         report['policy'] = POLICY
         report['counts'] = dict(history=len(history), heldout=len(heldout), fresh_day_events=len(fresh))
+        report['counts'].update(
+            heldout_ratings=sum(e['event_type'] == 'rating' for e in heldout),
+            heldout_users=len({e['user_id'] for e in heldout}),
+            history_users=len({e['user_id'] for e in history}))
         if not fresh:
             report.update(status='insufficient_data', reason='No fresh PostgreSQL events for this day; check ingestion.')
         else:
@@ -176,8 +184,9 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
             check_model(candidate)
             joblib.dump(candidate, run_dir / 'evaluation.joblib')
             profiles = [p for p in snapshot['profiles'] if utc(p['updated_at']) < start]
+            active_users = {e['user_id'] for e in heldout} | {s['user_id'] for s in snapshot['serves']}
             report['comparison'] = compare(champion, candidate, history, heldout,
-                                            profiles, min_users=min_users)
+                                            profiles, min_users=min_users, active_users=active_users)
             result = report['comparison']
             reasons = rejection_reasons(result, report['drift'], min_users)
             report.update(status='retain_champion' if reasons else 'awaiting_approval', reasons=reasons)
@@ -209,6 +218,17 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
     return report
 
 
+def summary(report):
+    """Operator-facing results without user IDs or raw snapshot payloads."""
+    result = {key: report.get(key) for key in (
+        'day', 'status', 'stage', 'policy', 'counts', 'candidate_training_seconds',
+        'eligible_for_manual_promotion', 'reason', 'reasons', 'comparison', 'snapshot_sampling')}
+    result['drift'] = {key: {field: value.get(field) for field in (
+        'status', 'baseline_size', 'recent_size', 'drift_score')}
+        for key, value in report.get('drift', {}).items()}
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--day', type=date.fromisoformat,
@@ -217,15 +237,17 @@ def main():
     parser.add_argument('--data', type=Path, default=Path('/app/data'))
     parser.add_argument('--min-users', type=int, default=100)
     parser.add_argument('--retry-failed', action='store_true', help='Archive a failed attempt before retrying; never replace a completed decision')
+    parser.add_argument('--retry-incomplete', action='store_true',
+                        help='Archive failed/insufficient-data attempts before reevaluating; preserve completed decisions')
     args = parser.parse_args()
     try:
-        result = run(args.day, args.artifacts, args.data, min_users=args.min_users, retry_failed=args.retry_failed)
+        result = run(args.day, args.artifacts, args.data, min_users=args.min_users,
+                     retry_failed=args.retry_failed, retry_incomplete=args.retry_incomplete)
     except Exception as error:
         print(json.dumps({'status': 'failed', 'error_type': type(error).__name__,
                           'report': str(args.artifacts / 'daily' / str(args.day) / 'report.json')}))
         raise SystemExit(1) from None
-    print(json.dumps({'day': result['day'], 'status': result['status'],
-                      'eligible_for_manual_promotion': result['eligible_for_manual_promotion']}))
+    print(json.dumps(summary(result), indent=2))
 
 
 if __name__ == '__main__':

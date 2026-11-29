@@ -24,34 +24,44 @@ def window(day):
     return start.astimezone(UTC), end.astimezone(UTC)
 
 
-def capture(engine, start, end, limit=500000, event_limit=100000, telemetry_limit=20000):
+def capture(engine, start, end, limit=500000, event_limit=100000, telemetry_limit=20000,
+            tail_limit=20000):
     """One consistent PostgreSQL snapshot, including a 60-minute attribution tail.
 
     Keep the fixed original dataset plus seven days of recent history and one
-    held-out day. Each partition retains its newest event_limit events in a
-    deterministic order. Record limits explicitly, including whether each was hit.
+    held-out day. History, held-out labels, and the attribution tail have separate
+    budgets: traffic after midnight must never evict the evaluation day's labels.
+    Filter training availability before capping history so late arrivals cannot
+    crowd out eligible records. This remains a newest-first bounded sample.
     User/profile metadata is restricted to selected interactions, not all accounts.
     SQLite is supported for offline integration tests.
     """
     with Session(engine) as session:
         if engine.dialect.name == 'postgresql':
             session.exec(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'))
-        if event_limit < 1 or telemetry_limit < 1:
+        if event_limit < 1 or telemetry_limit < 1 or tail_limit < 1:
             raise ValueError('Snapshot limits must be positive')
         history_start = start - timedelta(days=7)
-        event_queries = [select(StreamEvent).where(StreamEvent.event_time >= a, StreamEvent.event_time < b)
-                         .order_by(StreamEvent.event_time.desc(), StreamEvent.event_id.desc())
-                         for a, b in ((history_start, start), (start, end + timedelta(hours=1)))]
         snapshot = {'events': []}
-        sampling = dict(history_start=history_start.isoformat(), event_limit_per_partition=event_limit,
+        sampling = dict(policy='independent-windows-v2',
+                        history_start=history_start.isoformat(), event_limit_per_partition=event_limit,
+                        attribution_tail_limit=min(tail_limit, event_limit),
+                        history_requires_stored_before=start.isoformat(),
                         telemetry_limit=telemetry_limit, selection='newest first by timestamp then primary key',
                         event_partitions={}, telemetry={})
-        for name, query in zip(('history', 'heldout_and_tail'), event_queries):
-            rows = session.exec(query.limit(min(event_limit, limit) + 1)).all()
+        windows = [('history', history_start, start, event_limit),
+                   ('heldout', start, end, event_limit),
+                   ('attribution_tail', end, end + timedelta(hours=1), min(tail_limit, event_limit))]
+        for name, first, last, cap in windows:
+            query = select(StreamEvent).where(StreamEvent.event_time >= first, StreamEvent.event_time < last)
+            if name == 'history':
+                query = query.where(StreamEvent.stored_at < start)
+            query = query.order_by(StreamEvent.event_time.desc(), StreamEvent.event_id.desc())
+            rows = session.exec(query.limit(min(cap, limit) + 1)).all()
             if len(rows) > limit:
                 raise ValueError('events exceeds configured hard limit')
-            sampling['event_partitions'][name] = dict(retained=min(len(rows), event_limit), capped=len(rows) > event_limit)
-            snapshot['events'].extend(row.model_dump(mode='json') for row in rows[:event_limit])
+            sampling['event_partitions'][name] = dict(retained=min(len(rows), cap), capped=len(rows) > cap)
+            snapshot['events'].extend(row.model_dump(mode='json') for row in rows[:cap])
         user_ids = sorted({row['user_id'] for row in snapshot['events']})
         snapshot['users'], snapshot['profiles'] = [], []
         # Bound SQL parameter counts as well as Python memory.

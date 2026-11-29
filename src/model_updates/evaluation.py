@@ -1,6 +1,7 @@
 """Fixed temporal evaluation and observed production metrics, not counterfactual claims."""
 from collections import defaultdict
 from datetime import timedelta
+import hashlib
 import math
 import time
 
@@ -48,7 +49,33 @@ def scores(ranking, relevant):
             'recall_at_20': sum(hits) / len(relevant) if relevant else 0.}
 
 
-def compare(champion, candidate, history, heldout, profiles, min_users=100):
+def coverage(champion, candidate, active_users, max_users=5000):
+    """Paired SVD eligibility on the same deterministic sample of active users.
+
+    This measures trained personalization capacity, not how often a live fallback
+    or LLM profile was used. Sampling the lowest user-ID hashes avoids ordering
+    bias; inputs are still limited to users represented in the retained snapshot.
+    """
+    population = set(active_users)
+    users = sorted(population, key=lambda user: hashlib.sha256(user.encode()).digest())[:max_users]
+    old = np.asarray([uses_svd(champion, user) for user in users], dtype=float)
+    new = np.asarray([uses_svd(candidate, user) for user in users], dtype=float)
+    lower = None
+    if len(users) >= 100:
+        rng = np.random.default_rng(42)
+        delta = new - old
+        lower = float(np.quantile([rng.choice(delta, len(delta), replace=True).mean()
+                                   for _ in range(1000)], .05))
+    return dict(users=len(users), population_users=len(population), max_users=max_users,
+                cohort='Users active in the held-out day, from bounded snapshot inputs',
+                selection='Lowest SHA256(user_id); same users for both models',
+                champion_svd_users=int(old.sum()), candidate_svd_users=int(new.sum()),
+                champion_svd_fraction=float(old.mean()) if len(users) else None,
+                candidate_svd_fraction=float(new.mean()) if len(users) else None,
+                svd_gain_lower_95=lower, bootstrap_samples=1000, bootstrap_seed=42)
+
+
+def compare(champion, candidate, history, heldout, profiles, min_users=100, active_users=None):
     if min_users < 2:
         raise ValueError('min_users must be at least 2')
     catalog = {m['movie_id'] for m in champion['movies']}
@@ -70,12 +97,14 @@ def compare(champion, candidate, history, heldout, profiles, min_users=100):
                 excluded += 1
     frozen = FrozenProfiles(profiles)
     rows, elapsed = [], []
+    recommended = {'champion': set(), 'candidate': set()}
     for user in sorted(relevant):
         metrics = {}
         for name, model in (('champion', champion), ('candidate', candidate)):
             before = time.perf_counter()
             # Identical external history exclusion for both models, including stale champion.
             ranking = rank(model, user, frozen, seen[user])
+            recommended[name].update(ranking)
             metrics[name] = scores(ranking, relevant[user])
             if name == 'candidate':
                 elapsed.append((time.perf_counter() - before) * 1000)
@@ -93,8 +122,13 @@ def compare(champion, candidate, history, heldout, profiles, min_users=100):
         for name in ('champion', 'candidate'):
             groups[cohort][name] = {metric: float(np.mean([r[name][metric] for r in selected])) if selected else None
                                    for metric in ('ndcg_at_20', 'recall_at_20')}
+    active = set(active_users) if active_users is not None else {e['user_id'] for e in heldout}
     return dict(groups=groups, excluded_positive_pairs=excluded, paired_delta_lower_95=lower,
                 candidate_p95_ms=float(np.percentile(elapsed, 95)) if elapsed else None,
+                coverage=coverage(champion, candidate, active),
+                catalog_coverage=dict(users=len(rows), available_movies=len(catalog),
+                    scope='Common evaluation catalog; positive-rating cohort; expansion is not measured',
+                    **{name: len(ids) / len(catalog) if catalog else None for name, ids in recommended.items()}),
                 min_users=min_users, bootstrap_samples=1000, bootstrap_seed=42)
 
 

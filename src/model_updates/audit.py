@@ -36,7 +36,7 @@ def record(report, phase, outcome):
         'training_source_sha256', 'libraries', 'snapshot_sampling', 'counts', 'comparison', 'drift', 'reasons',
         'reason', 'note', 'error_type', 'candidate_training_seconds', 'candidate_bytes',
         'monitoring_context', 'production') if key in report}
-    payload.update(policy=POLICY, outcome=outcome,
+    payload.update(policy=report.get('policy', POLICY), outcome=outcome,
                    score_scope='Evaluation candidate; deployed artifact is a separate refit through the test day.')
     existing = model_logs.get(log_id)
     if existing is not None:
