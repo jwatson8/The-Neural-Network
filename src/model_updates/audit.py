@@ -35,7 +35,7 @@ def record(report, phase, outcome):
         'snapshot_sha256', 'source_sha256', 'git_commit_sha', 'training_data_snapshot',
         'training_source_sha256', 'libraries', 'snapshot_sampling', 'counts', 'comparison', 'drift', 'reasons',
         'reason', 'note', 'error_type', 'candidate_training_seconds', 'candidate_bytes',
-        'monitoring_context', 'production') if key in report}
+        'monitoring_context', 'production', 'replayed_from') if key in report}
     payload.update(policy=report.get('policy', POLICY), outcome=outcome,
                    score_scope='Evaluation candidate; deployed artifact is a separate refit through the test day.')
     existing = model_logs.get(log_id)

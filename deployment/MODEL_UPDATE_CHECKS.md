@@ -2,7 +2,7 @@
 
 Run these Linux commands on the VM after CI passes and the updated code is deployed.
 The GitHub **Model operations and evidence** workflow offers `status`, `evaluate`,
-`reevaluate`, and `update` for the same checks without SSH. Evaluation actions never activate a model.
+`reevaluate`, `replay`, and `update` for the same checks without SSH. Evaluation actions never activate a model.
 
 ## 1. Record the serving model
 
@@ -33,7 +33,8 @@ its snapshot. Existing completed quality decisions are retained. Check the outpu
   and the number with at least ten retained movies. This is a training-input diagnostic;
   `comparison.coverage` measures actual model SVD eligibility on the active-user cohort.
 - `comparison.groups.all`: at least 100 eligible users plus both models' NDCG/Recall.
-- `comparison.coverage`: same-user SVD fractions and lower bound on gain.
+- `comparison.coverage`: SVD fractions and gain bound on all active users represented
+  in the snapshot (`users` equals `population_users`); it is not the selected training cohort.
 - `drift`, `reason` and `reasons`: why a candidate was accepted or rejected.
 
 `awaiting_approval` with `eligible_for_manual_promotion: true` means the measured
@@ -52,6 +53,17 @@ This does not replace a candidate that already qualified or a promotion transact
 Training cohort selection uses pre-day data only. Histories span available prior
 records, bounded to 3,000 raw records and 20 distinct movies per selected user.
 Watch minutes are compacted for training; raw traffic distributions are used for drift.
+
+When only metrics changed, reuse the verified frozen snapshot instead of reading
+user histories again:
+
+```sh
+bash deployment/daily_model.sh replay "$DAY"
+```
+
+This requires an unpromoted rejection and an unchanged champion, verifies the input
+checksum before archiving, and records the replay's source attempt. It does not
+activate a model. A `replayed_from` field distinguishes reused inputs from a new capture.
 
 ## 3. Attempt promotion while recording continuity
 

@@ -1,7 +1,7 @@
 """One fixed promotion policy shared by training and automatic deployment."""
 import math
 
-POLICY = 'ndcg20-coverage-v2'
+POLICY = 'ndcg20-coverage-v3'
 
 
 def coverage_tie_break(comparison):
@@ -17,6 +17,7 @@ def coverage_tie_break(comparison):
     all_users = comparison.get('groups', {}).get('all', {})
     quality = [all_users.get(name, {}).get('ndcg_at_20') for name in ('champion', 'candidate')]
     return (measured.get('users', 0) >= 100
+            and measured.get('users') == measured.get('population_users')
             and all(isinstance(value, (int, float)) and math.isfinite(value) for value in (old, new, gain))
             and 0 <= old < new <= 1 and gain > 0
             and all(isinstance(value, (int, float)) and math.isfinite(value) and 0 < value <= 1

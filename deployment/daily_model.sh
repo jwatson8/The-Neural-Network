@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 action=${1:-run}
 day=${2:-$(TZ=America/New_York date -d yesterday +%F)}
 [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || exit 1
-[[ "$action" == run || "$action" == evaluate || "$action" == reevaluate || "$action" == auto || "$action" == promote || "$action" == rollback || "$action" == register || "$action" == register-champion ]] || exit 1
+[[ "$action" == run || "$action" == evaluate || "$action" == reevaluate || "$action" == replay || "$action" == auto || "$action" == promote || "$action" == rollback || "$action" == register || "$action" == register-champion ]] || exit 1
 exec 9>.deployment.lock
 flock -n 9 || { echo 'Code deployment is running'; exit 1; }
 exec 8>artifacts/.daily.lock
@@ -29,6 +29,11 @@ fi
 if [[ "$action" == reevaluate ]]; then
   # Explicit operator action: retain the old rejection and inputs as a new attempt starts.
   tool -m src.model_updates.daily --day "$day" --retry-incomplete --retry-retained
+  exit
+fi
+if [[ "$action" == replay ]]; then
+  # Verify/load the frozen snapshot before archiving the old unpromoted rejection.
+  tool -m src.model_updates.daily --day "$day" --retry-retained --replay-snapshot
   exit
 fi
 if [[ "$action" == register ]]; then

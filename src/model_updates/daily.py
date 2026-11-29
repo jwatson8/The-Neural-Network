@@ -81,7 +81,7 @@ def merge_catalog(original, fresh, key):
 
 
 def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, retry_failed=False,
-        retry_incomplete=False, retry_retained=False):
+        retry_incomplete=False, retry_retained=False, replayed_from=None):
     artifacts = Path(artifacts)
     run_dir = artifacts / 'daily' / day.isoformat()
     run_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -104,6 +104,8 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
         raise ValueError('Recover pending activation before evaluating a new champion')
     run_dir.mkdir(exist_ok=True)
     report = dict(day=day.isoformat(), attempt_id=uuid4().hex, status='failed', eligible_for_manual_promotion=False)
+    if replayed_from is not None:
+        report['replayed_from'] = replayed_from
     try:
         report['stage'] = 'verify_champion_provenance'
         start, end = window(day)
@@ -208,7 +210,8 @@ def run(day, artifacts, data_dir=DEFAULT_DATA, snapshot=None, min_users=100, ret
                                                 git_commit_sha=report['git_commit_sha'],
                                                 training_data_snapshot=report['training_data_snapshot'],
                                                 training_source_sha256=report['training_source_sha256'],
-                                                libraries=report['libraries'])
+                                                libraries=report['libraries'],
+                                                replayed_from=report.get('replayed_from'))
                 check_model(final)
                 joblib.dump(final, run_dir / 'candidate.joblib')
                 check_model(joblib.load(run_dir / 'candidate.joblib'))
@@ -231,11 +234,32 @@ def summary(report):
     """Operator-facing results without user IDs or raw snapshot payloads."""
     result = {key: report.get(key) for key in (
         'day', 'status', 'stage', 'policy', 'counts', 'candidate_training_seconds',
-        'eligible_for_manual_promotion', 'reason', 'reasons', 'comparison', 'snapshot_sampling')}
+        'eligible_for_manual_promotion', 'reason', 'reasons', 'comparison', 'snapshot_sampling', 'replayed_from')}
     result['drift'] = {key: {field: value.get(field) for field in (
         'status', 'baseline_size', 'recent_size', 'drift_score')}
         for key, value in report.get('drift', {}).items()}
     return result
+
+
+def load_replay(artifacts, day):
+    """Reuse verified inputs from an unpromoted rejection, never a future DB read."""
+    root = Path(artifacts)
+    folder = root / 'daily' / day.isoformat()
+    report = json.loads((folder / 'report.json').read_text())
+    if (report['status'] != 'retain_champion' or (folder / 'promotion.json').exists()
+            or (root / 'promotion-pending.json').exists()):
+        raise ValueError('Only an unpromoted rejection without a transaction can be replayed')
+    if digest(root / 'model.joblib') != report['champion_sha256']:
+        raise ValueError('Champion changed since the saved snapshot')
+    with gzip.open(folder / 'snapshot.json.gz', 'rb') as stream:
+        payload = stream.read()
+    if hashlib.sha256(payload).hexdigest() != report['snapshot_sha256']:
+        raise ValueError('Saved snapshot checksum mismatch')
+    snapshot = json.loads(payload)
+    provenance = dict(attempt_id=report.get('attempt_id'),
+        git_commit_sha=report.get('git_commit_sha'), snapshot_sha256=report['snapshot_sha256'],
+        captured_at=snapshot.get('captured_at'))
+    return snapshot, provenance
 
 
 def main():
@@ -250,12 +274,17 @@ def main():
                         help='Archive failed/insufficient-data attempts before reevaluating; preserve completed decisions')
     parser.add_argument('--retry-retained', action='store_true',
                         help='Explicitly archive an unpromoted retain_champion decision and run a new attempt')
+    parser.add_argument('--replay-snapshot', action='store_true',
+                        help='With --retry-retained, verify and reuse frozen inputs instead of querying PostgreSQL')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
-        result = run(args.day, args.artifacts, args.data, min_users=args.min_users,
+        if args.replay_snapshot and not args.retry_retained:
+            raise ValueError('Snapshot replay requires an explicit retained-attempt retry')
+        snapshot, replayed = load_replay(args.artifacts, args.day) if args.replay_snapshot else (None, None)
+        result = run(args.day, args.artifacts, args.data, snapshot=snapshot, min_users=args.min_users,
                      retry_failed=args.retry_failed, retry_incomplete=args.retry_incomplete,
-                     retry_retained=args.retry_retained)
+                     retry_retained=args.retry_retained, replayed_from=replayed)
     except Exception as error:
         print(json.dumps({'status': 'failed', 'error_type': type(error).__name__,
                           'report': str(args.artifacts / 'daily' / str(args.day) / 'report.json')}))

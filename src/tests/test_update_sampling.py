@@ -126,6 +126,23 @@ def test_coverage_uses_identical_deterministic_active_user_cohort():
     assert rejection_reasons(result, {k: {'status': 'no_drift'} for k in ('events', 'ratings')})
 
 
+def test_all_active_users_are_measured_above_the_previous_sampling_cap():
+    users = [f'active-{index}' for index in range(6000)]
+    old = dict(ui={}, seen={})
+    new = dict(ui={user: index for index, user in enumerate(users)},
+               seen={user: set(range(10)) for user in users})
+    measured = coverage(old, new, users)
+    assert measured['users'] == measured['population_users'] == 6000
+    assert measured['candidate_svd_fraction'] == measured['svd_gain_lower_95'] == 1
+    assert measured['champion_svd_fraction'] == 0
+
+
+def test_partial_coverage_sample_cannot_authorize_an_accuracy_tie():
+    comparison, _, _, _ = coverage_comparison()
+    comparison['coverage']['users'] = 100
+    assert rejection_reasons(comparison, {k: {'status': 'no_drift'} for k in ('events', 'ratings')})
+
+
 def test_evaluate_archives_incomplete_report_and_never_switches_model(tmp_path):
     data = tmp_path / 'data'
     data.mkdir()
@@ -164,6 +181,15 @@ def test_evaluate_archives_incomplete_report_and_never_switches_model(tmp_path):
     retained = list((tmp_path / 'retained-attempts').glob('*/report.json'))
     assert len(retained) == 1 and json.loads(retained[0].read_text()) == result
     assert fresh['attempt_id'] != result['attempt_id']
+    assert digest(tmp_path / 'model.joblib') == before
+    from src.model_updates.daily import load_replay
+    saved, provenance = load_replay(tmp_path, day)
+    assert saved == snapshot
+    assert provenance['attempt_id'] == fresh['attempt_id']
+    with patch('src.model_updates.daily.capture', side_effect=AssertionError('Replay queried PostgreSQL')), \
+         patch('src.model_updates.daily.log_drift_result'):
+        replayed = run(day, tmp_path, data, snapshot=saved, retry_retained=True, replayed_from=provenance)
+    assert replayed['replayed_from'] == provenance
     assert digest(tmp_path / 'model.joblib') == before
     (tmp_path / 'promotion-pending.json').write_text('{}')
     with pytest.raises(ValueError, match='promotion transaction'):

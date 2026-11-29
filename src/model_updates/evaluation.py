@@ -49,30 +49,37 @@ def scores(ranking, relevant):
             'recall_at_20': sum(hits) / len(relevant) if relevant else 0.}
 
 
-def coverage(champion, candidate, active_users, max_users=5000):
-    """Paired SVD eligibility on the same deterministic sample of active users.
+def coverage(champion, candidate, active_users, max_users=None):
+    """Paired SVD eligibility on all active users represented in the snapshot.
 
     This measures trained personalization capacity, not how often a live fallback
-    or LLM profile was used. Sampling the lowest user-ID hashes avoids ordering
-    bias; inputs are still limited to users represented in the retained snapshot.
+    or LLM profile was used. The full cohort avoids coupling an evaluation sample
+    to the deterministic training cohort. Inputs remain bounded snapshot data.
+    Optional diagnostic sampling uses a separate hash namespace from training.
     """
     population = set(active_users)
-    users = sorted(population, key=lambda user: hashlib.sha256(user.encode()).digest())[:max_users]
+    users = (sorted(population) if max_users is None else sorted(population,
+        key=lambda user: hashlib.sha256(('coverage-v1:' + user).encode()).digest())[:max_users])
     old = np.asarray([uses_svd(champion, user) for user in users], dtype=float)
     new = np.asarray([uses_svd(candidate, user) for user in users], dtype=float)
     lower = None
     if len(users) >= 100:
         rng = np.random.default_rng(42)
         delta = new - old
-        lower = float(np.quantile([rng.choice(delta, len(delta), replace=True).mean()
-                                   for _ in range(1000)], .05))
+        # This is exactly paired user resampling for {-1, 0, +1} changes, without
+        # allocating 1,000 vectors of a potentially large active-user cohort.
+        probabilities = np.asarray([(delta == value).mean() for value in (-1, 0, 1)])
+        draws = rng.multinomial(len(users), probabilities, size=1000)
+        lower = float(np.quantile((draws[:, 2] - draws[:, 0]) / len(users), .05))
     return dict(users=len(users), population_users=len(population), max_users=max_users,
                 cohort='Users active in the held-out day, from bounded snapshot inputs',
-                selection='Lowest SHA256(user_id); same users for both models',
+                selection=('All active users in bounded snapshot inputs' if max_users is None
+                           else 'Lowest SHA256(coverage-v1:user_id); diagnostic sample only'),
                 champion_svd_users=int(old.sum()), candidate_svd_users=int(new.sum()),
                 champion_svd_fraction=float(old.mean()) if len(users) else None,
                 candidate_svd_fraction=float(new.mean()) if len(users) else None,
-                svd_gain_lower_95=lower, bootstrap_samples=1000, bootstrap_seed=42)
+                svd_gain_lower_95=lower, bootstrap_samples=1000, bootstrap_seed=42,
+                bootstrap_method='Paired multinomial on per-user losses, ties and gains')
 
 
 def compare(champion, candidate, history, heldout, profiles, min_users=100, active_users=None):
