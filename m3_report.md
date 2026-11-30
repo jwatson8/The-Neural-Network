@@ -113,41 +113,41 @@ Implementation: [prediction audit](https://github.com/jwatson8/The-Neural-Networ
 [training manifest](https://github.com/jwatson8/The-Neural-Network/blob/8e8de53d5aa60c7d3c959c279f97862fef6043fe/src/model_updates/daily.py).
 # Monitoring
 ## Infrastructure
-As of Milestone 3 our project's monitoring infrastructure is robust. Our monitoring infrastructure can be found under [monitoring](../../src/monitoring/). 
+As of Milestone 3 our project's monitoring infrastructure is robust. Our monitoring infrastructure can be found under [monitoring](./src/monitoring). 
 
-The monitoring infrastructure draws from a [PostgreSQL table as "MonitoringRun"](../../src/database/models.py) with a dedicated suite of [functions](../../src/database/interactions/monitoring_runs.py) that allow database interactions. Our [monitoring worker](../../src/monitoring/monitoring_worker.py) runs on *5* minute intervals and computes a number of [calculations](../../src/monitoring/calculations/). Those calculations  the other database tables and logs entries to `MonitoringRun`, and makes an external ping to [HealthCheck.io](../../src/monitoring/healthchecks.py). That table is then read by [Grafana](../../src/monitoring/grafana/), to populate several [dashboards](../../src/monitoring/grafana/dashboards/). 
+The monitoring infrastructure draws from a [PostgreSQL table as "MonitoringRun"](./src/database/models.py#L380-L493) with a dedicated suite of [functions](./src/database/interactions/monitoring_runs.py) that allow database interactions. Our [monitoring worker](./src/monitoring/monitoring_worker.py) runs on *5* minute intervals and computes a number of [calculations](./src/monitoring/calculations). Those calculations use the other database tables and logs entries to `MonitoringRun`, and makes an external ping to [HealthCheck.io](./src/monitoring/healthchecks.py). That table is then read by [Grafana](./src/monitoring/grafana), to populate several [dashboards](./src/monitoring/grafana/dashboards). 
 
-Finally, the monitoring suite (i.e., the monitoring worker and grafana) are both [containerized](../../compose.yaml).
+Finally, the monitoring suite (i.e., the monitoring worker and grafana) are both [containerized](./compose.yaml).
 
 ## What We Monitor
 Our dashboard tracks a number of metrics including:
 ### Data Drift
 We measure changes in rating distributions and Kafka event-type distributions, measured using total variation distance (TVD).
 
-![Image of data drift dashboards](../Milestone3/evidence/data_drift_dashboard.png)
+![Image of data drift dashboards](./planning/Milestone3/evidence/data_drift_dashboard.png)
 
 ## Model Accuracy
 We measure model quality as the share of attributed user ratings that are positive (over 6), broken down by recommendation route and model version over a rolling 24-hour window.
 
-![Image of tracking model accuracy dashboards](../Milestone3/evidence/model_accuracy_dashboard.png)
+![Image of tracking model accuracy dashboards](./planning/Milestone3/evidence/model_accuracy_dashboard.png)
 
 ## Licensing and LLM Costs
 We track movie licensing charges and estimated LLM inference costs, including requests and token usage.
 
-![Image of dashboard showing licensing and LLM costs](../Milestone3/evidence/live_costs_dashboard.png)
+![Image of dashboard showing licensing and LLM costs](./planning/Milestone3/evidence/live_costs_dashboard.png)
 
 ## Latency, Traffic, and Service Availability
 We track HTTP 200 success rates, failed/unanswered requests, request traffic, p95 latency, and the fraction exceeding 600 ms.
 
-![Image of successful monitoring pings to HealthCheck.io](../Milestone3/evidence/health_check_service.png)
-![Image of latency calculations](../Milestone3/evidence/request_latency_dashboard.png)
-![Dashboard showing request traffic](../Milestone3/evidence/request_traffic_dashboard.png)
-![Image of availability calculations dashboard](../Milestone3/evidence/availability_dashboard.png)
+![Image of successful monitoring pings to HealthCheck.io](./planning/Milestone3/evidence/health_check_service.png)
+![Image of latency calculations](./planning/Milestone3/evidence/request_latency_dashboard.png)
+![Dashboard showing request traffic](./planning/Milestone3/evidence/request_traffic_dashboard.png)
+![Image of availability calculations dashboard](./planning/Milestone3/evidence/availability_dashboard.png)
 
 ## Alerts
 Our alert system uses Discord integration and a Webhook to send a Ping to all team members in our dedicated channel. This alert is actionable because it labels the triggering-condition. The following tables list the alert triggering conditions. Upon arrival, we initiate our response plan.
 ## Service Health
-These can be found as [operational rules](../../src/monitoring/grafana/provisioning/alerting/operational-rules.yaml)
+These can be found as [operational rules](./src/monitoring/grafana/provisioning/alerting/operational-rules.yaml)
 | Alert | Trigger Condition |
 |-------|-------------------|
 | Recommendation availability is low | 3 consecutive 5-min buckets has under 70% of requests returning status 200 |
@@ -156,19 +156,19 @@ These can be found as [operational rules](../../src/monitoring/grafana/provision
 | Monitoring Workload Failure to Record| 2 or more monitoring-run exceptions logged in last 600s|
 
 ## Latency 
-These can be found in [latency rules](../../src/monitoring/grafana/provisioning/alerting/latency-rules.yaml)
+These can be found in [latency rules](./src/monitoring/grafana/provisioning/alerting/latency-rules.yaml)
 | Alert | Trigger Condition |
 |-------|-------------------|
 | Request p95 latency is high | The latest bucket has 100 or more requests and p95 latency over 600ms |
 | Slow request share is high | THe latest bucket has 100 or more requests and over 5% of them take more than 600ms|
 
 ## Quality and Cost
-These can be found in [quality cost rules](../../src/monitoring/grafana/provisioning/alerting/quality-cost-rules.yaml)
+These can be found in [quality cost rules](./src/monitoring/grafana/provisioning/alerting/quality-cost-rules.yaml)
 | Alert | Trigger Condition |
 |-------|-------------------|
 | Data drift detected| Rating or event distribution shift (TVD) reaches .2 or more in the latest bucket|
 | Model accuracy low| For any route, the rolling 24-hour rating-rate is under 60% with 100 or more ratings|
-| Licensing cost exceeds budget | Rolling 24-hour licensing cost goes over $125,000. This was decided based on historic averages|
+| Licensing cost exceeds budget | Rolling 24-hour licensing cost goes over $150,000. This was decided based on historic averages|
 ## External Dead Man Switch
 Monitoring worker pings HealthCheck.io. The service alerts our discord if it doesn't receive a ping every 5 mins (with a 10 min grace period)
 
@@ -180,13 +180,13 @@ We deployed a **user-level randomized A/B experiment** in the production recomme
 
 **Production verification.** The API returned HTTP 200 with experiment models ready. Repeated requests confirmed **sticky assignments and 4/4 assignment-linked serves**. All three treatment routes were verified, including an SVD request returning 20 recommendations through `cost_aware:collaborative_svd`. The reporting CLI also completed a successful dry run.
 
-**Implementation:** [Experiment assignment](../../src/database/interactions/experiment_assignments.py) · [Recommendation serving and exposure logging](../../src/service/api.py) · [Statistical reporting](../../src/experimentation/reporting.py) · [Reporting CLI](../../src/experimentation/report_cli.py)
+**Implementation:** [Experiment assignment](./src/database/interactions/experiment_assignments.py) · [Recommendation serving and exposure logging](./src/service/api.py) · [Statistical reporting](./src/experimentation/reporting.py) · [Reporting CLI](./src/experimentation/report_cli.py)
 
 ## Experiment Results
 
 The experiment began on **November 20, 2026**. An initial reporting snapshot (03:58:47–04:05:54 UTC) recorded **29 Control and 35 Treatment users**, with zero known licensing charges and zero observed raters in both groups. The reporting pipeline generated a preliminary summary; complete cost and rating effects could not yet be estimated.
 
-![Production A/B experiment reporting results](../Milestone3/evidence/experiment_result.png)
+![Production A/B experiment reporting results](./planning/Milestone3/evidence/experiment_result.png)
 
 *Figure: Initial production A/B experiment reporting snapshot (November 20, 2026 UTC).*
 # Incident Response Plan & Drill
@@ -197,15 +197,14 @@ This document details the standard operating procedure for incident detection, e
 
 ## Incident Response Plan
 
-
 ## Detect and assess
 
 The monitoring worker writes five-minute summaries to PostgreSQL. Grafana reads
-them and evaluates the [operational](../../src/monitoring/grafana/provisioning/alerting/operational-rules.yaml),
-[latency](../../src/monitoring/grafana/provisioning/alerting/latency-rules.yaml),
-and [quality and cost](../../src/monitoring/grafana/provisioning/alerting/quality-cost-rules.yaml)
+them and evaluates the [operational](./src/monitoring/grafana/provisioning/alerting/operational-rules.yaml),
+[latency](./src/monitoring/grafana/provisioning/alerting/latency-rules.yaml),
+and [quality and cost](./src/monitoring/grafana/provisioning/alerting/quality-cost-rules.yaml)
 rules. Grafana sends notifications to the team Discord alert channel through
-its [contact point](../../src/monitoring/grafana/provisioning/alerting/notifications.yaml).
+its [contact point](./src/monitoring/grafana/provisioning/alerting/notifications.yaml).
 Healthchecks.io separately watches the worker heartbeat.
 
 The **Recommendation traffic stopped** rule fires when all three latest
@@ -214,7 +213,7 @@ worker is stale** rule fires after the latest saved run is more than 600 seconds
 old and the condition persists for five minutes; missing data or query errors
 are configured to alert as well. A stopped worker can make traffic-based alerts
 stale, so check the worker and the external heartbeat as well as API health.
-The [dashboard access instructions](../../src/monitoring/grafana/README.md)
+The [dashboard access instructions](./src/monitoring/grafana/README.md)
 explain how to connect to Grafana.
 
 On any alert, acknowledge it in the team Discord channel, record the UTC time,
@@ -247,10 +246,10 @@ impact, mitigation or expected recovery changes.
 ## Recovery
 
 Diagnose before changing production. For a bad model promotion, use the
-documented date-specific [rollback procedure](../../deployment/DAILY_MODELS.md#approve-promote-and-recover)
+documented date-specific [rollback procedure](./deployment/DAILY_MODELS.md#approve-promote-and-recover)
 and verify activation acknowledgement, the actual model digest and a valid
 recommendation. For a code or container failure, follow the
-[deployment recovery procedure](../../deployment/CI_CD.md#deploy-a-release);
+[deployment recovery procedure](./deployment/CI_CD.md#deploy-a-release);
 do not remove volumes or flush queues as a generic recovery step. If monitoring
 is down, restore its worker and verify fresh runs and heartbeat delivery.
 After mitigation, confirm valid recommendation responses, course traffic,
