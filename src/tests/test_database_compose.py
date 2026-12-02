@@ -40,7 +40,7 @@ class DatabaseComposeTests(unittest.TestCase):
     def test_api_and_database_workers_are_gated_by_migration_success(self):
         graph = {"database-roll-up": "database-init", "api": "database-init",
                  "daily-model-updater": "database-init", "monitoring-worker": "database-init",
-                 "grafana-database-init": "database-init"}
+                 "grafana-database-init": "database-init", "stream-retention": "database-init"}
         for service, dependency in graph.items():
             with self.subTest(service=service):
                 self.assertEqual(self.services[service]["depends_on"][dependency]["condition"],

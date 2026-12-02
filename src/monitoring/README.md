@@ -74,8 +74,18 @@ Request latency is stored service-wide on `monitoring_runs` and by route in
 zero counts and null latency statistics, allowing Grafana to distinguish zero
 traffic from a missing monitoring bucket.
 
+Before each workload the worker also records VM disk usage (`disk_usage.py`) in
+`monitoring_disk_usage`, one row per run. Inside the container `/` is an overlay
+on the host's Docker data disk, so the reading matches `df -h /` on the VM:
+`used_ratio` is used / (used + available to non-root), the same basis as `df`
+Use%. The reading is saved even when the workload fails. Set
+`MONITORING_DISK_PATH` to measure a different mount. The **Monitoring Worker**
+dashboard graphs it, and the "VM disk usage is high" alert fires when the latest
+reading from the last 15 minutes stays above 80% for 5 minutes. A missing
+reading is left to the stale-worker alert.
+
 The additive columns (including the availability and Kafka-rejection counts),
-constraints, drift placeholders, and route-latency table are
+constraints, drift placeholders, route-latency table, and disk-usage table are
 owned by `src.database.migrations.add_monitoring_schema`; they are intentionally
 separate from the experiment migration.
 

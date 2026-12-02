@@ -29,7 +29,10 @@ export DEPLOY_TAG="$sha"
 export BUILD_GIT_COMMIT_SHA="$sha"
 export DAILY_MODEL_IMAGE="the-neural-network:$sha"
 export LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)
-compose=(docker compose -p the-neural-network)
+# Monitoring (worker, Grafana and its reader role) is part of production; the VM
+# .env needs GRAFANA_ADMIN_PASSWORD, GRAFANA_DB_PASSWORD,
+# GRAFANA_DISCORD_WEBHOOK_URL and HEALTHCHECKS_MONITORING_URL.
+compose=(docker compose -p the-neural-network --profile monitoring)
 if [[ "$live" == true ]]; then compose+=(--profile live); fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build api
@@ -52,7 +55,7 @@ fi
 "${compose[@]}" up -d --wait --wait-timeout 120
 # Verify the long-running services actually use the image just built.
 expected_image=$(docker image inspect "the-neural-network:$sha" --format '{{.Id}}')
-services=(api daily-model-updater)
+services=(api daily-model-updater stream-retention monitoring-worker)
 if [[ "$live" == true ]]; then services+=(cold-start-worker kafka-tunnel course-stream); fi
 for service in "${services[@]}"; do
   container=$("${compose[@]}" ps -q "$service")
@@ -63,6 +66,12 @@ for service in "${services[@]}"; do
   }
   echo "Verified $service running tested image $sha"
 done
+# Grafana uses its own upstream image, so only check that it is running.
+grafana=$("${compose[@]}" ps -q grafana)
+[[ -n "$grafana" && "$(docker inspect --format '{{.State.Running}}' "$grafana")" == true ]] || {
+  echo "Missing running service: grafana" >&2; exit 1;
+}
+echo "Verified grafana running"
 "${compose[@]}" exec -T api python -c '
 import urllib.request
 with urllib.request.urlopen("http://127.0.0.1:8082/recommend/1", timeout=0.6) as r:

@@ -110,3 +110,17 @@ BEGIN
         );
     END IF;
 END $$;
+-- next
+CREATE TABLE IF NOT EXISTS monitoring_disk_usage (
+    measurement_id UUID PRIMARY KEY,
+    measured_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    path VARCHAR(255) NOT NULL,
+    total_bytes BIGINT NOT NULL,
+    used_bytes BIGINT NOT NULL,
+    available_bytes BIGINT NOT NULL,
+    used_ratio DOUBLE PRECISION NOT NULL,
+    CONSTRAINT ck_disk_usage_bytes CHECK (total_bytes > 0 AND used_bytes >= 0 AND available_bytes >= 0 AND used_bytes + available_bytes <= total_bytes),
+    CONSTRAINT ck_disk_usage_ratio CHECK (used_ratio >= 0 AND used_ratio <= 1)
+);
+-- next
+CREATE INDEX IF NOT EXISTS ix_monitoring_disk_usage_measured_at ON monitoring_disk_usage (measured_at);

@@ -7,13 +7,13 @@ and Psycopg.
 
 ## Organization
 
-The database is organized by table and table-specific interactions. There are 19 tables:
+The database is organized by table and table-specific interactions. There are 20 tables:
 
 `stream_events`, `course_requests`, `user_movie_history`, `recommendation_serves`, `users`,
 `llm_usage`, `movies`, `cold_start_jobs`, `cold_start_profiles`,
 `data_quality_logs`, `model_logs`, `licensing_costs`, `monitoring_runs`,
-`monitoring_model_accuracy`, `monitoring_route_latency`, `experiments`, `experiment_assignments`,
-`experiment_reports`, and `rejected_requests`.
+`monitoring_model_accuracy`, `monitoring_route_latency`, `monitoring_disk_usage`, `experiments`,
+`experiment_assignments`, `experiment_reports`, and `rejected_requests`.
 
 Tables have a corresponding module under `src/database/interactions`, except
 `monitoring_model_accuracy` and `monitoring_route_latency`, whose child rows are managed atomically through the
@@ -89,11 +89,23 @@ New watch events also derive immutable licensing charges in the same transaction
 The first watch for a user/movie pair is charged. Later watches are charged only
 when their event time is at least 24 hours after the preceding accepted watch.
 
+### Rolling retention
+
+`stream_events` stores one row per watched minute (~60M rows/day at course
+volume), so it is a rolling window rather than a permanent record. The
+`stream-retention` service (`python -m src.database.retention`) deletes rows
+whose `stored_at` is older than `STREAM_EVENTS_RETENTION_DAYS` (default 4,
+minimum 3) every hour. Derived state is kept: `user_movie_history` and
+`licensing_costs` rows are never purged, and `licensing_costs.source_event_id`
+is a logical link (no foreign key) that may point at a purged event. Replaying a
+purged Kafka offset re-inserts the event but cannot charge it again, because
+history already records a newer or equal watch time.
+
 ## Search Functionality
 
 The append-only tables are `stream_events`, `course_requests`, `licensing_costs`,
 `recommendation_serves`, `llm_usage`, `data_quality_logs`, `model_logs`,
-`monitoring_runs`, and `rejected_requests`.
+`monitoring_runs`, `monitoring_disk_usage`, and `rejected_requests`.
 
 Immutable interaction records can be searched in bounded pages. One intended use is
 a daily incremental job. In that case, use the stream event storage time so late
