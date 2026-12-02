@@ -66,13 +66,20 @@ def build_outcomes(snapshot, *, coverage=None):
             continue
         user['charge_count'] += 1
         source = events.get(source_id)
-        if (source is None or source.event_type != 'watch' or source.user_id != charge.user_id
+        cutoff = snapshot.event_retention_cutoff
+        if source is None and cutoff is not None and stored_utc(charge.charged_at) < stored_utc(cutoff):
+            # The source watch aged out of the rolling stream_events window; the
+            # charge row itself is complete, so count it but do not link it.
+            diagnostics['expired_charge_sources'] += 1
+            source_id = None
+        elif (source is None or source.event_type != 'watch' or source.user_id != charge.user_id
                 or source.movie_id != charge.movie_id or stored_utc(source.event_time) != stored_utc(charge.charged_at)):
             user['unknown_charge_count'] += 1
             user['integrity_issues'] += 1
             diagnostics['invalid_charge_source_links'] += 1
             continue
-        valid_charge_events.add(source_id)
+        if source_id is not None:
+            valid_charge_events.add(source_id)
         value = amount(charge.license_cost)
         if value is None:
             user['unknown_charge_count'] += 1

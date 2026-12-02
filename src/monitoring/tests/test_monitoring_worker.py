@@ -28,6 +28,12 @@ class StopEvent:
 
 
 class MonitoringWorkerTests(unittest.TestCase):
+    def setUp(self):
+        # Disk readings are covered in test_disk_usage; keep these tests off the database.
+        disk_patch = patch.object(monitoring_worker, "_record_disk_usage")
+        disk_patch.start()
+        self.addCleanup(disk_patch.stop)
+
     def test_runs_immediately_and_waits_for_the_next_utc_boundary(self):
         config = MonitoringConfig()
         stop_event = StopEvent()

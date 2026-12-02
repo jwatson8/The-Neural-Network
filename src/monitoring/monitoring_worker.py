@@ -9,6 +9,7 @@ from threading import Event
 from uuid import uuid4
 
 from src.database.interactions import data_quality_logs
+from src.monitoring import disk_usage
 from src.monitoring.healthchecks import HealthchecksClient
 from src.monitoring.schemas import MonitoringConfig
 from src.monitoring.workload import run_monitoring_workload
@@ -32,6 +33,19 @@ def _persist_monitoring_failure(error: Exception, duration: float) -> None:
         LOGGER.error("monitoring_failure_persistence_failed")
 
 
+def _record_disk_usage() -> None:
+    """Record disk usage independently, so the alert works even if the workload fails."""
+    try:
+        reading = disk_usage.record()
+        LOGGER.info(
+            "disk_usage_recorded path=%s used_percent=%.1f",
+            reading.path,
+            reading.used_ratio * 100,
+        )
+    except Exception:
+        LOGGER.exception("disk_usage_record_failed")
+
+
 def run_monitoring_worker(
     config: MonitoringConfig,
     stop_event: Event,
@@ -42,6 +56,7 @@ def run_monitoring_worker(
         "monitoring_worker_started bucket_minutes=%d", config.bucket_minutes
     )
     while not stop_event.is_set():
+        _record_disk_usage()
         run_id = uuid4()
         if healthchecks is not None:
             healthchecks.ping(run_id, "start")

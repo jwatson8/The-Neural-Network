@@ -380,6 +380,24 @@ class LLMUsageCreate(DatabaseSchema):
     status: str = Field(min_length=1, max_length=50)
 
 
+class MonitoringDiskUsageCreate(DatabaseSchema):
+    measured_at: datetime | None = None
+    path: str = Field(min_length=1, max_length=255)
+    total_bytes: int = Field(gt=0)
+    used_bytes: int = Field(ge=0)
+    available_bytes: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def check_reading(self):
+        if self.measured_at is not None:
+            if self.measured_at.utcoffset() is None:
+                raise ValueError("measured_at must include a timezone")
+            self.measured_at = self.measured_at.astimezone(UTC)
+        if self.used_bytes + self.available_bytes > self.total_bytes:
+            raise ValueError("used_bytes + available_bytes cannot exceed total_bytes")
+        return self
+
+
 class ColdStartProfileReplace(DatabaseSchema):
     user_id: str = Field(min_length=1, max_length=255)
     positive: str = ""

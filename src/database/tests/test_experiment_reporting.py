@@ -19,7 +19,7 @@ from src.database.interactions._shared import RecordNotFoundError
 from src.database.models import User, Movie, Experiment, ExperimentAssignment, ExperimentReport, StreamEvent, LicensingCost
 from src.experimentation.outcomes import amount, build_outcomes
 from src.experimentation.reporting import generate_report, report_from_snapshot, ANALYSIS_VERSION
-from src.experimentation.report_types import CoverageEvidence, ReportWindow
+from src.experimentation.report_types import CoverageEvidence, ReportWindow, stored_utc
 from src.experimentation import report_cli, report_worker
 
 
@@ -229,6 +229,27 @@ def test_invalid_rating_and_invalid_source_link_diagnostics(fixture_data):
     altered = replace(data, events=tuple(invalid if e.event_id == rating.event_id else e for e in data.events), charges=(charge,))
     _, quality, _, _ = build_outcomes(altered, coverage=evidence(args))
     assert quality['invalid_rating_events'] == 1 and quality['invalid_charge_source_links'] == 1
+
+
+def test_charge_whose_source_aged_out_is_expired_not_an_integrity_issue(fixture_data):
+    _, args, _ = fixture_data
+    data = snapshot(args)
+    charge = data.charges[0].model_copy(update={'source_event_id': uuid4()})
+    after_charge = stored_utc(charge.charged_at) + timedelta(seconds=1)
+    _, quality, _, _ = build_outcomes(replace(data, charges=(charge,), event_retention_cutoff=after_charge),
+                                      coverage=evidence(args))
+    assert quality['expired_charge_sources'] == 1 and quality.get('invalid_charge_source_links', 0) == 0
+    _, quality, _, _ = build_outcomes(replace(data, charges=(charge,)), coverage=evidence(args))
+    assert quality['invalid_charge_source_links'] == 1
+
+
+def test_window_older_than_event_retention_cannot_be_final(fixture_data):
+    _, args, _ = fixture_data
+    data = snapshot(args)
+    cutoff = stored_utc(data.effective_start)
+    result = report_from_snapshot(replace(data, event_retention_cutoff=cutoff), coverage=evidence(args), repetitions=100)
+    assert result['status'] != 'final'
+    assert any('retention window' in warning for warning in result['data_quality']['warnings'])
 
 
 def test_concurrent_experiment_diagnostic(fixture_data):

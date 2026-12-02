@@ -59,3 +59,5 @@ class ExperimentSnapshot:
     serves: tuple = ()
     overlapping_assignments: tuple = ()
     source_counts: dict = field(default_factory=dict)
+    # stream_events stored before this instant may have been purged by retention.
+    event_retention_cutoff: datetime | None = None

@@ -3,7 +3,7 @@
 import hashlib
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -101,8 +101,11 @@ def report_from_snapshot(snapshot, *, coverage: CoverageEvidence | None = None, 
     meaningful_events = sum(row['watch_count']+row['rating_count']+row['charge_count'] for row in users)
     closed = (experiment.status == 'completed' and experiment.ends_at is not None
               and stored_utc(experiment.ends_at) <= snapshot.as_of)
-    clean = not any(quality.get(key, 0) for key in (
-        'invalid_charge_source_links', 'conflicting_charge_sources', 'invalid_rating_events',
+    # Outcomes read watches from 24h before the window; older events may be purged.
+    retained = (snapshot.event_retention_cutoff is None
+                or stored_utc(snapshot.effective_start) - timedelta(hours=24) >= stored_utc(snapshot.event_retention_cutoff))
+    clean = retained and not any(quality.get(key, 0) for key in (
+        'expired_charge_sources', 'invalid_charge_source_links', 'conflicting_charge_sources', 'invalid_rating_events',
         'out_of_order_watch_pairs', 'charges_inside_expected_grace', 'possible_interference_users', 'possible_replayed_rating_payloads'))
     if min(len(c), len(t)) < 2 or meaningful_events == 0:
         status = 'insufficient_data'
@@ -118,6 +121,8 @@ def report_from_snapshot(snapshot, *, coverage: CoverageEvidence | None = None, 
         warnings.append('Primary all-assigned-user actual-cost effect is unidentified; unknown users/amounts are not zero-imputed or dropped.')
     if not closed:
         warnings.append('Experiment is not completed with a known elapsed end; report cannot be final.')
+    if not retained:
+        warnings.append('Window starts before the stream_events retention window; purged watch/rating events make outcomes incomplete.')
     if not clean:
         warnings.append('Integrity, replay, billing-order or concurrent-experiment diagnostics require review.')
     if experiment.starts_at is None:

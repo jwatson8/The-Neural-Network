@@ -41,7 +41,9 @@ if [[ "${FAIL_CONFIG:-}" == yes && "$*" == *"run --rm --no-deps"* ]]; then exit 
 if [[ "$*" == *"run --rm --no-deps"* && "$*" != *"--interactive=false"* ]]; then cat >/dev/null; fi
 if [[ "$*" == "image inspect "* ]]; then echo sha256:test; fi
 if [[ "$*" == *" ps -q "* ]]; then echo "container-${@: -1}"; fi
-if [[ "$1" == inspect ]]; then
+if [[ "$1" == inspect && "$3" == '{{.State.Running}}' ]]; then
+  if [[ "${GRAFANA_DOWN:-}" == yes ]]; then echo false; else echo true; fi
+elif [[ "$1" == inspect ]]; then
   if [[ "${STALE_STREAM:-}" == yes && "${@: -1}" == container-course-stream ]]; then
     echo 'sha256:old true'
   else echo 'sha256:test true'; fi
@@ -78,6 +80,9 @@ fi
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Verified course-stream running tested image', result.stdout)
+        self.assertIn('Verified stream-retention running tested image', result.stdout)
+        self.assertIn('Verified monitoring-worker running tested image', result.stdout)
+        self.assertIn('Verified grafana running', result.stdout)
         self.assertIn('Deployed ' + SHA + ' successfully', result.stdout)
         self.assertEqual((self.root / 'state/deployed-commit.txt').read_text().strip(), SHA)
 
@@ -118,7 +123,18 @@ fi
     def test_api_only_does_not_start_live_profile(self):
         result = self.run_deploy(live='false')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('--profile live', (self.root / 'commands').read_text())
+        commands = (self.root / 'commands').read_text()
+        self.assertNotIn('--profile live', commands)
+        self.assertIn('--profile monitoring up -d --wait', commands)
+
+    def test_monitoring_always_starts_and_stopped_grafana_fails_deploy(self):
+        self.assertEqual(self.run_deploy().returncode, 0)
+        self.assertIn('--profile monitoring --profile live up -d --wait',
+                      (self.root / 'commands').read_text())
+        self.env['GRAFANA_DOWN'] = 'yes'
+        result = self.run_deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing running service: grafana', result.stderr)
 
     def test_missing_live_configuration_does_not_restart_production(self):
         self.env['FAIL_CONFIG'] = 'yes'

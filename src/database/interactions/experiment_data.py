@@ -8,6 +8,7 @@ from sqlmodel import select
 
 from src.database.database import session_scope
 from src.database.interactions._shared import RecordNotFoundError
+from src.database.retention import retention_cutoff
 from src.database.models import Experiment, ExperimentAssignment, StreamEvent, LicensingCost, RecommendationServe
 from src.experimentation.report_types import ExperimentSnapshot, ReportWindow, stored_utc, utc
 
@@ -72,4 +73,5 @@ def load(*, experiment_id: UUID, window_start: datetime, window_end: datetime,
                 or_(Experiment.starts_at.is_(None), Experiment.starts_at < end),
                 or_(Experiment.ends_at.is_(None), Experiment.ends_at > start)))
         return ExperimentSnapshot(experiment, window, instant, start, end, assignments, events, charges, serves,
-                                  overlap, dict(assignments=len(assignments), events=len(events), charges=len(charges), serves=len(serves)))
+                                  overlap, dict(assignments=len(assignments), events=len(events), charges=len(charges), serves=len(serves)),
+                                  event_retention_cutoff=retention_cutoff())

@@ -11,6 +11,7 @@ READABLE_TABLES = (
     "monitoring_runs",
     "monitoring_model_accuracy",
     "monitoring_route_latency",
+    "monitoring_disk_usage",
     "data_quality_logs",
 )
 

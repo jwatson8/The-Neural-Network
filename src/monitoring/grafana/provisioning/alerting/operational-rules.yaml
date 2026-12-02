@@ -378,3 +378,62 @@ groups:
           __panelId__: "1"
         labels: {service: kafka-consumer, severity: critical}
         isPaused: false
+
+      - uid: vm-disk-usage-high
+        title: VM disk usage is high
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 900, to: 0}
+            datasourceUid: monitoring-postgres
+            model:
+              datasource: {type: grafana-postgresql-datasource, uid: monitoring-postgres}
+              editorMode: code
+              format: table
+              intervalMs: 1000
+              maxDataPoints: 43200
+              rawQuery: true
+              rawSql: >-
+                SELECT (used_ratio * 100)::double precision AS value
+                FROM monitoring_disk_usage
+                WHERE measured_at >= NOW() - INTERVAL '15 minutes'
+                ORDER BY measured_at DESC LIMIT 1
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource: {type: __expr__, uid: __expr__}
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator: {params: [80], type: gt}
+                  operator: {type: and}
+                  query: {params: [C]}
+                  reducer: {params: [], type: last}
+                  type: query
+              datasource: {type: __expr__, uid: __expr__}
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        dashboardUid: monitoring-worker
+        panelId: 2
+        # A missing reading means the worker is down; the stale-worker alert covers that.
+        noDataState: OK
+        execErrState: Alerting
+        for: 5m
+        annotations:
+          summary: VM disk is over 80% full
+          description: The latest monitoring reading shows more than 80% of the VM disk in use (same basis as df -h /). PostgreSQL stops when the disk fills. Check stream_events size and the stream-retention service, then docker system df and journal size.
+          __dashboardUid__: monitoring-worker
+          __panelId__: "2"
+        labels: {service: infrastructure, severity: warning}
+        isPaused: false

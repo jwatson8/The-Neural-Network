@@ -76,6 +76,17 @@ services:
     depends_on:
       database-migrate: {condition: service_completed_successfully}
 
+  stream-retention:
+    <<: *service
+    # Keeps stream_events a rolling window; see src/database/retention.py.
+    command: [python, -m, src.database.retention]
+    environment:
+      <<: *database-connection
+      STREAM_EVENTS_RETENTION_DAYS: ${STREAM_EVENTS_RETENTION_DAYS:-4}
+      STREAM_EVENTS_RETENTION_INTERVAL_SECONDS: ${STREAM_EVENTS_RETENTION_INTERVAL_SECONDS:-3600}
+    depends_on:
+      database-init: {condition: service_completed_successfully}
+
   database-roll-up:
     <<: *service
     profiles: [bootstrap]

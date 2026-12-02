@@ -178,10 +178,12 @@ class StreamEvent(SQLModel, table=True):
     )
 
     event_id: UUID = Field(default_factory=uuid4, primary_key=True)
-    user_id: str = Field(foreign_key="users.user_id", max_length=255, index=True)
-    event_type: str = Field(max_length=100, index=True)
+    # No single-column user/type/movie indexes: at ~60M rows/day they cost more
+    # disk than they save. ix_stream_events_user_event_time covers user lookups.
+    user_id: str = Field(foreign_key="users.user_id", max_length=255)
+    event_type: str = Field(max_length=100)
     movie_id: str | None = Field(
-        default=None, foreign_key="movies.movie_id", max_length=255, index=True
+        default=None, foreign_key="movies.movie_id", max_length=255
     )
     event_time: datetime = Field(
         sa_type=DateTime(timezone=True), nullable=False, index=True
@@ -267,7 +269,10 @@ class LicensingCost(SQLModel, table=True):
     )
 
     licensing_cost_id: UUID = Field(default_factory=uuid4, primary_key=True)
-    source_event_id: UUID = Field(foreign_key="stream_events.event_id", index=True)
+    # Logical link only: stream_events is a rolling window (see
+    # src/database/retention.py), so the charge must outlive its source event.
+    # The value is the Kafka-position uuid5 and stays unique per charge.
+    source_event_id: UUID = Field(index=True)
     charged_at: datetime = Field(
         sa_type=DateTime(timezone=True), nullable=False, index=True
     )
@@ -490,6 +495,36 @@ class MonitoringRun(SQLModel, table=True):
     rejected_invalid_field_count: int = Field(default=0, ge=0)
     rejected_unknown_movie_count: int = Field(default=0, ge=0)
     rejected_total_count: int = Field(default=0, ge=0)
+
+
+class MonitoringDiskUsage(SQLModel, table=True):
+    """Point-in-time filesystem reading taken by the monitoring worker each run."""
+
+    __tablename__ = "monitoring_disk_usage"
+    __table_args__ = (
+        CheckConstraint(
+            "total_bytes > 0 AND used_bytes >= 0 AND available_bytes >= 0 AND "
+            "used_bytes + available_bytes <= total_bytes",
+            name="ck_disk_usage_bytes",
+        ),
+        CheckConstraint(
+            "used_ratio >= 0 AND used_ratio <= 1", name="ck_disk_usage_ratio"
+        ),
+    )
+
+    measurement_id: UUID = Field(default_factory=uuid4, primary_key=True)
+    measured_at: datetime = Field(
+        default_factory=utc_now,
+        sa_type=DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+    path: str = Field(max_length=255)
+    total_bytes: int = Field(sa_type=BigInteger)
+    used_bytes: int = Field(sa_type=BigInteger)
+    available_bytes: int = Field(sa_type=BigInteger)
+    # Same basis as `df` Use%: used / (used + available to non-root users).
+    used_ratio: float = Field(ge=0, le=1)
 
 
 class MonitoringModelAccuracy(SQLModel, table=True):

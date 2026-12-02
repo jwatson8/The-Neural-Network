@@ -15,6 +15,7 @@ from src.database.models import (
     LicensingCost,
     LLMUsage,
     ModelLog,
+    MonitoringDiskUsage,
     MonitoringModelAccuracy,
     MonitoringRouteLatency,
     MonitoringRun,
@@ -48,6 +49,7 @@ TABLES = {
     "monitoring_runs": MonitoringRun,
     "monitoring_model_accuracy": MonitoringModelAccuracy,
     "monitoring_route_latency": MonitoringRouteLatency,
+    "monitoring_disk_usage": MonitoringDiskUsage,
 }
 
 
