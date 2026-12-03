@@ -54,6 +54,12 @@ def main():
             seen_ids = {str(model['movies'][i]['movie_id']) for i in model['seen'].get(uid, set())}
             assert not set(ids) & seen_ids, 'Already-seen movies returned'
             assert elapsed < 0.6, f'{uid}: response took {elapsed:.3f}s'
+            if category == 'unknown-fallback':
+                # No age on file and no successful lookup: served as under 13.
+                certifications = movies.get_us_certifications(ids)
+                assert len(certifications) == len(ids), 'Recommended movies missing from the catalog table'
+                assert set(certifications.values()) <= {'G', 'PG'}, (
+                    f'Unknown-age user received {sorted(set(certifications.values()), key=str)}')
             outputs.append(body)
             print(f'PASS {category} user={uid} movies={len(ids)} elapsed_ms={elapsed * 1000:.1f}')
     assert recommendation_serves.search(user_id=known[0], limit=1).records, 'Recommendation serves were not audited'
