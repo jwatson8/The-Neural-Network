@@ -56,7 +56,7 @@ fi
 # Verify the long-running services actually use the image just built.
 expected_image=$(docker image inspect "the-neural-network:$sha" --format '{{.Id}}')
 services=(api daily-model-updater stream-retention monitoring-worker)
-if [[ "$live" == true ]]; then services+=(cold-start-worker kafka-tunnel course-stream); fi
+if [[ "$live" == true ]]; then services+=(cold-start-worker kafka-tunnel course-stream movie-certification-worker); fi
 for service in "${services[@]}"; do
   container=$("${compose[@]}" ps -q "$service")
   [[ -n "$container" ]] || { echo "Missing running service: $service" >&2; exit 1; }

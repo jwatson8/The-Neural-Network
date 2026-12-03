@@ -114,7 +114,22 @@ class UserUpdate(DatabaseSchema):
     self_description_dislikes: str | None = None
 
 
-class MovieCreate(DatabaseSchema):
+class MovieCertificationFields(DatabaseSchema):
+    us_certification: Literal["G", "PG", "PG-13", "R", "NC-17"] | None = None
+    certification_source: Literal["course_api", "csv", "manual"] | None = None
+    certification_checked_at: datetime | None = None
+
+    @field_validator("certification_checked_at")
+    @classmethod
+    def normalize_certification_time(cls, value):
+        if value is not None:
+            if value.utcoffset() is None:
+                raise ValueError("certification_checked_at must include a timezone")
+            return value.astimezone(UTC)
+        return None
+
+
+class MovieCreate(MovieCertificationFields):
     movie_id: str = Field(min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=500)
     genres: str | None = Field(default=None, max_length=1000)
@@ -130,7 +145,7 @@ class MovieCreate(DatabaseSchema):
     license_cost: Decimal | None = Field(default=None, ge=0)
 
 
-class MovieUpdate(DatabaseSchema):
+class MovieUpdate(MovieCertificationFields):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     genres: str | None = Field(default=None, max_length=1000)
     release_date: date | None = None

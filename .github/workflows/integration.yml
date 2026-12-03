@@ -75,6 +75,8 @@ jobs:
       - name: Test fixed-data bootstrap in the isolated CI database
         run: docker compose --profile bootstrap run --rm -T database-roll-up
       - run: docker compose up -d --wait --wait-timeout 300
+      - name: Verify legacy movie certification migration on isolated PostgreSQL
+        run: docker compose run --rm --no-deps -T --interactive=false -e CI_CERTIFICATION_SMOKE=1 api python -m src.tests.ci_movie_certifications </dev/null
       - run: docker compose exec -T api python -m deployment.smoke_test
       - run: curl --fail --max-time 0.6 http://127.0.0.1:8082/recommend/1
       - name: Daily job uses isolated PostgreSQL and retains model without fresh data

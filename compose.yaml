@@ -192,6 +192,26 @@ services:
     depends_on:
       database-init: {condition: service_completed_successfully}
 
+  movie-certification-worker:
+    <<: *service
+    profiles: [live]
+    command: [python, -m, src.catalog.backfill]
+    cpus: 0.25
+    mem_limit: 256m
+    environment:
+      <<: *database-connection
+      DATABASE_POOL_SIZE: "1"
+      DATABASE_MAX_OVERFLOW: "0"
+      USER_LOOKUP_URL_TEMPLATE: ${USER_LOOKUP_URL_TEMPLATE:-}
+      USER_API_BEARER_TOKEN: ${USER_API_BEARER_TOKEN:-}
+      MOVIE_LOOKUP_URL_TEMPLATE: ${MOVIE_LOOKUP_URL_TEMPLATE:-}
+      MOVIE_API_BEARER_TOKEN: ${MOVIE_API_BEARER_TOKEN:-}
+      MOVIE_CERTIFICATION_BATCH_SIZE: ${MOVIE_CERTIFICATION_BATCH_SIZE:-100}
+      MOVIE_API_REQUEST_INTERVAL_SECONDS: ${MOVIE_API_REQUEST_INTERVAL_SECONDS:-1}
+      MOVIE_CERTIFICATION_POLL_SECONDS: ${MOVIE_CERTIFICATION_POLL_SECONDS:-300}
+    depends_on:
+      database-init: {condition: service_completed_successfully}
+
   cold-start-worker:
     <<: *service
     profiles: [live]
