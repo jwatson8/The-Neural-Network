@@ -1,7 +1,7 @@
 """Movie catalog interactions."""
 
 from collections.abc import Iterable, Mapping
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlmodel import Session, select
@@ -26,6 +26,7 @@ __all__ = [
     "get",
     "get_existing_ids",
     "get_license_costs",
+    "get_us_certifications",
     "list_records",
     "update",
 ]
@@ -91,6 +92,9 @@ def create(
     imdb_id: str | None = None,
     tmdb_id: str | None = None,
     license_cost: Decimal | None = None,
+    us_certification: str | None = None,
+    certification_source: str | None = None,
+    certification_checked_at: datetime | None = None,
 ) -> Movie:
     """Create and commit a catalog movie.
 
@@ -108,6 +112,9 @@ def create(
         imdb_id: IMDb external identifier.
         tmdb_id: TMDB external identifier.
         license_cost: Non-negative estimated licensing cost.
+        us_certification: US content certification; None is unknown, never an all-ages rating.
+        certification_source: Origin of the certification evidence.
+        certification_checked_at: Time of a successful metadata lookup/import.
 
     Returns:
         The committed catalog record.
@@ -136,6 +143,9 @@ def update(
     imdb_id: str | None | UnsetType = UNSET,
     tmdb_id: str | None | UnsetType = UNSET,
     license_cost: Decimal | None | UnsetType = UNSET,
+    us_certification: str | None | UnsetType = UNSET,
+    certification_source: str | None | UnsetType = UNSET,
+    certification_checked_at: datetime | None | UnsetType = UNSET,
 ) -> Movie:
     """Update supplied movie fields; omit to preserve or pass ``None`` to clear."""
     data = MovieUpdate(
@@ -152,6 +162,9 @@ def update(
             imdb_id=imdb_id,
             tmdb_id=tmdb_id,
             license_cost=license_cost,
+            us_certification=us_certification,
+            certification_source=certification_source,
+            certification_checked_at=certification_checked_at,
         )
     )
 
@@ -210,3 +223,24 @@ def get_license_costs(movie_ids: Iterable[str]) -> dict[str, Decimal | None]:
     if not ids:
         return {}
     return run(lambda session: _get_license_costs(session, ids))
+
+
+def get_us_certifications(movie_ids: Iterable[str]) -> dict[str, str | None]:
+    """Read up to 500 distinct IDs in one query; missing/None are both unknown.
+
+    This helper does not call the movie API or apply an age policy. The serving
+    filter must treat unknown certifications explicitly, including missing IDs.
+    """
+    ids, seen = [], set()
+    for identifier in movie_ids:
+        if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 255:
+            raise ValueError("Supply nonblank movie IDs of at most 255 characters")
+        if identifier not in seen:
+            ids.append(identifier)
+            seen.add(identifier)
+        if len(ids) > 500:
+            raise ValueError("Supply at most 500 distinct movie IDs")
+    if not ids:
+        return {}
+    return run(lambda session: dict(session.exec(select(Movie.movie_id, Movie.us_certification)
+                                                 .where(Movie.movie_id.in_(ids))).all()))
