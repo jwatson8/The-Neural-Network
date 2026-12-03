@@ -35,7 +35,7 @@ def main():
                 connection.execute(text('UPDATE movies SET us_certification=:value'), {'value': value})
         try:
             with engine.begin() as connection:
-                connection.exec_driver_sql("UPDATE movies SET us_certification='not a certificate'")
+                connection.exec_driver_sql("UPDATE movies SET us_certification='UNRATED'")
         except IntegrityError:
             pass
         else:
