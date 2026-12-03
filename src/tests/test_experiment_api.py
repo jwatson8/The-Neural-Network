@@ -48,7 +48,7 @@ class ExperimentApiTests(unittest.TestCase):
         self.addCleanup(engine_patch.stop)
         self.store = ProfileStore()
         self.model = make_model()
-        users.create_missing_many([{'user_id': user_id} for user_id in ('warm', 'other', 'outside')])
+        users.create_missing_many([{'user_id': user_id} for user_id in ('1001', '1009', '1008', '5001')])
         movies.create_missing_many([{'movie_id': movie['movie_id'], 'title': movie['movie_id']}
                                     for movie in self.model['movies']])
         self.now = datetime.now(UTC)
@@ -92,7 +92,7 @@ class ExperimentApiTests(unittest.TestCase):
         with patch.object(ExperimentManager, 'decide', side_effect=AssertionError('Manager must not run')):
             with patch('src.database.interactions.experiments.list_records', side_effect=AssertionError('No discovery')):
                 response = self.app(enabled=False, provider=provider,
-                                    config={'EXPERIMENT_ID': 'ignored-when-disabled'}).test_client().get('/recommend/warm')
+                                    config={'EXPERIMENT_ID': 'ignored-when-disabled'}).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(response.get_data(as_text=True).split(',')[0], 'movie-21')
         self.assertEqual(self.audit().model_route, 'popularity_fallback')
@@ -103,7 +103,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_no_active_experiment_uses_normal_serving(self):
         provider = Mock()
-        response = self.app(provider=provider).test_client().get('/recommend/warm')
+        response = self.app(provider=provider).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertIsNone(self.audit().experiment_assignment_id)
         provider.assert_not_called()
@@ -112,11 +112,11 @@ class ExperimentApiTests(unittest.TestCase):
         experiment = self.experiment()
         original = ExperimentManager.decide
         with patch.object(ExperimentManager, 'decide', autospec=True, side_effect=original) as decide:
-            response = self.app(experiment).test_client().get('/recommend/warm')
+            response = self.app(experiment).test_client().get('/recommend/1001')
         self.assert_plain(response)
         decide.assert_called_once()
         self.assertTrue(decide.call_args.kwargs['eligible'])
-        assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='warm')
+        assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='1001')
         self.assertEqual(assignment.variant, 'control')
         self.assertEqual(self.audit().experiment_assignment_id, assignment.assignment_id)
         self.assertEqual(self.audit().model_version, 'baseline-v1')
@@ -125,11 +125,11 @@ class ExperimentApiTests(unittest.TestCase):
     def test_treatment_injection_returns_actual_output_and_metadata(self):
         experiment = self.experiment(treatment_allocation='1')
         provider = Mock(return_value=self.treatment_result())
-        response = self.app(experiment, provider=provider).test_client().get('/recommend/warm')
+        response = self.app(experiment, provider=provider).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(response.get_data(as_text=True), 'movie-1,movie-2')
         context, decision = provider.call_args.args
-        self.assertEqual(context.user_id, 'warm')
+        self.assertEqual(context.user_id, '1001')
         self.assertEqual(context.k, 20)
         self.assertIn('movie-0', context.exclude_movie_ids)
         self.assertEqual((decision.variant, decision.policy, decision.version),
@@ -143,10 +143,10 @@ class ExperimentApiTests(unittest.TestCase):
         experiment = self.experiment(treatment_allocation='1')
         provider = Mock(return_value=self.treatment_result())
         client = self.app(experiment, provider=provider).test_client()
-        self.assertEqual(client.get('/recommend/warm').status_code, 200)
+        self.assertEqual(client.get('/recommend/1001').status_code, 200)
         with self.engine.begin() as connection:
             connection.execute(text('UPDATE experiments SET traffic_allocation=0, treatment_allocation=0'))
-        self.assertEqual(client.get('/recommend/warm').status_code, 200)
+        self.assertEqual(client.get('/recommend/1001').status_code, 200)
         assignments = experiment_assignments.list_records()
         records = recommendation_serves.list_records()
         self.assertEqual(len(assignments), 1)
@@ -158,7 +158,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_traffic_exclusion_has_no_assignment_or_exposure(self):
         provider = Mock()
-        response = self.app(self.experiment(traffic_allocation='0'), provider=provider).test_client().get('/recommend/warm')
+        response = self.app(self.experiment(traffic_allocation='0'), provider=provider).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(experiment_assignments.list_records(), [])
         self.assertIsNone(self.audit().experiment_assignment_id)
@@ -166,7 +166,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_ineligible_user_has_no_assignment_or_exposure(self):
         eligibility, provider = Mock(return_value=False), Mock()
-        response = self.app(self.experiment(), provider=provider, eligibility=eligibility).test_client().get('/recommend/warm')
+        response = self.app(self.experiment(), provider=provider, eligibility=eligibility).test_client().get('/recommend/1001')
         self.assert_plain(response)
         eligibility.assert_called_once()
         self.assertEqual(experiment_assignments.list_records(), [])
@@ -181,7 +181,7 @@ class ExperimentApiTests(unittest.TestCase):
         for overrides in settings:
             with self.subTest(overrides=overrides):
                 provider = Mock()
-                response = self.app(self.experiment(treatment_allocation='1', **overrides), provider=provider).test_client().get('/recommend/warm')
+                response = self.app(self.experiment(treatment_allocation='1', **overrides), provider=provider).test_client().get('/recommend/1001')
                 self.assertEqual(response.status_code, 200)
                 provider.assert_not_called()
         self.assertEqual(experiment_assignments.list_records(), [])
@@ -191,7 +191,7 @@ class ExperimentApiTests(unittest.TestCase):
     def test_unsupported_treatment_falls_back_with_intent_but_no_exposure(self):
         experiment = self.experiment(treatment_allocation='1')
         with self.assertLogs('src.service.api', level='INFO') as logs:
-            response = self.app(experiment).test_client().get('/recommend/warm')
+            response = self.app(experiment).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertIsNone(self.audit().experiment_assignment_id)
         self.assertEqual((self.audit().model_route, self.audit().model_version), ('popularity_fallback', 'baseline-v1'))
@@ -202,7 +202,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_treatment_prediction_exception_uses_baseline_without_exposure(self):
         provider = Mock(side_effect=RuntimeError('private hosting detail'))
-        response = self.app(self.experiment(treatment_allocation='1'), provider=provider).test_client().get('/recommend/warm')
+        response = self.app(self.experiment(treatment_allocation='1'), provider=provider).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertIsNone(self.audit().experiment_assignment_id)
         self.assertEqual(self.audit().model_version, 'baseline-v1')
@@ -222,7 +222,7 @@ class ExperimentApiTests(unittest.TestCase):
         experiment = self.experiment(treatment_allocation='1')
         for result in results:
             with self.subTest(result=result):
-                response = self.app(experiment, provider=Mock(return_value=result)).test_client().get('/recommend/warm')
+                response = self.app(experiment, provider=Mock(return_value=result)).test_client().get('/recommend/1001')
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.get_data(as_text=True).split(',')[0], 'movie-21')
         records = recommendation_serves.list_records()
@@ -231,7 +231,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_control_version_or_policy_mismatch_does_not_fabricate_exposure(self):
         for overrides in (dict(control_version='not-loaded'), dict(control_policy='not-legacy')):
-            response = self.app(self.experiment(**overrides)).test_client().get('/recommend/warm')
+            response = self.app(self.experiment(**overrides)).test_client().get('/recommend/1001')
             self.assertEqual(response.status_code, 200)
         records = recommendation_serves.list_records()
         self.assertEqual(len(records), 2)
@@ -239,7 +239,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_control_inference_failure_preserves_500_without_serve_or_exposure(self):
         with patch('src.service.api.recommend', side_effect=RuntimeError('private inference failure')):
-            response = self.app(self.experiment()).test_client().get('/recommend/warm')
+            response = self.app(self.experiment()).test_client().get('/recommend/1001')
         self.assertEqual(response.status_code, 500)
         self.assertNotIn('private inference failure', response.get_data(as_text=True))
         self.assertEqual(recommendation_serves.list_records(), [])
@@ -247,13 +247,13 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_invalid_control_output_returns_500_without_exposure(self):
         with patch('src.service.api.recommend', return_value=([], 'popularity_fallback')):
-            response = self.app(self.experiment()).test_client().get('/recommend/warm')
+            response = self.app(self.experiment()).test_client().get('/recommend/1001')
         self.assertEqual(response.status_code, 500)
         self.assertEqual(recommendation_serves.list_records(), [])
 
     def test_logging_failure_is_503_and_never_retries_or_logs_success(self):
         with patch('src.service.api.recommendation_serves.create', side_effect=SQLAlchemyError('audit unavailable')) as audit:
-            response = self.app(self.experiment()).test_client().get('/recommend/warm')
+            response = self.app(self.experiment()).test_client().get('/recommend/1001')
         self.assertEqual(response.status_code, 503)
         self.assertNotIn('audit unavailable', response.get_data(as_text=True))
         audit.assert_called_once()
@@ -264,7 +264,7 @@ class ExperimentApiTests(unittest.TestCase):
         provider = Mock()
         manager = Mock()
         manager.decide.side_effect = SQLAlchemyError('assignment unavailable')
-        response = self.app(self.experiment(treatment_allocation='1'), provider=provider, manager=manager).test_client().get('/recommend/warm')
+        response = self.app(self.experiment(treatment_allocation='1'), provider=provider, manager=manager).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertIsNone(self.audit().experiment_assignment_id)
         provider.assert_not_called()
@@ -274,7 +274,7 @@ class ExperimentApiTests(unittest.TestCase):
         experiment = self.experiment(treatment_allocation='1')
         for callback in (Mock(side_effect=RuntimeError('eligibility failed')), Mock(return_value='yes')):
             provider = Mock()
-            response = self.app(experiment, provider=provider, eligibility=callback).test_client().get('/recommend/warm')
+            response = self.app(experiment, provider=provider, eligibility=callback).test_client().get('/recommend/1001')
             self.assertEqual(response.status_code, 200)
             provider.assert_not_called()
         self.assertEqual(experiment_assignments.list_records(), [])
@@ -285,7 +285,7 @@ class ExperimentApiTests(unittest.TestCase):
         manager = Mock()
         manager.decide.return_value = ExperimentDecision(experiment.experiment_id, DecisionReason.ASSIGNED,
             assignment_id=uuid4(), variant='control', policy='legacy+age_filter_v1', version='baseline-v1')
-        response = self.app(experiment, manager=manager).test_client().get('/recommend/warm')
+        response = self.app(experiment, manager=manager).test_client().get('/recommend/1001')
         self.assertEqual(response.status_code, 500)
         self.assertEqual(recommendation_serves.list_records(), [])
 
@@ -293,7 +293,7 @@ class ExperimentApiTests(unittest.TestCase):
         selected = self.experiment()
         other = self.experiment(treatment_allocation='1')
         provider = Mock()
-        response = self.app(selected, provider=provider).test_client().get('/recommend/warm')
+        response = self.app(selected, provider=provider).test_client().get('/recommend/1001')
         self.assert_plain(response)
         provider.assert_not_called()
         assignment = experiment_assignments.list_records()[0]
@@ -307,18 +307,18 @@ class ExperimentApiTests(unittest.TestCase):
             self.app(config={'EXPERIMENTS_ENABLED': 'false'})
 
     def test_control_keeps_svd_history_and_profile_routes(self):
-        self.model['seen']['warm'] = set(range(10))
-        stream_events.create_many([dict(user_id='warm', event_type='watch', movie_id=f'movie-{index}',
+        self.model['seen']['1001'] = set(range(10))
+        stream_events.create_many([dict(user_id='1001', event_type='watch', movie_id=f'movie-{index}',
                                         event_time=self.now) for index in range(10)])
-        response = self.app(self.experiment()).test_client().get('/recommend/warm')
+        response = self.app(self.experiment()).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(self.audit().model_route, 'collaborative_svd')
         self.assertIsNotNone(self.audit().experiment_assignment_id)
         self.assertFalse({f'movie-{index}' for index in range(10)}.intersection(response.get_data(as_text=True).split(',')))
 
     def test_control_keeps_saved_profile_personalization(self):
-        self.store.save_profile('profile-user', 'unique-tag', '')
-        response = self.app(self.experiment()).test_client().get('/recommend/profile-user')
+        self.store.save_profile('1003', 'unique-tag', '')
+        response = self.app(self.experiment()).test_client().get('/recommend/1003')
         self.assert_plain(response)
         self.assertEqual(response.get_data(as_text=True).split(',')[0], 'movie-3')
         self.assertEqual(self.audit().model_route, 'llm_content')
@@ -326,7 +326,7 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_cold_store_failure_preserves_popularity_fallback_attribution(self):
         with patch.object(self.store, 'get_profile', side_effect=RuntimeError('profile unavailable')):
-            response = self.app(self.experiment()).test_client().get('/recommend/warm')
+            response = self.app(self.experiment()).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(self.audit().model_route, 'popularity_fallback')
         self.assertIsNotNone(self.audit().experiment_assignment_id)
@@ -336,7 +336,7 @@ class ExperimentApiTests(unittest.TestCase):
         manager.decide.side_effect = AssertionError('must not call')
         app = self.app(self.experiment(), manager=manager)
         app.config['EXPERIMENTS_ENABLED'] = False
-        self.assertEqual(app.test_client().get('/recommend/warm').status_code, 200)
+        self.assertEqual(app.test_client().get('/recommend/1001').status_code, 200)
         self.assertIsNone(self.audit().experiment_assignment_id)
         manager.decide.assert_not_called()
 
@@ -349,7 +349,7 @@ class ExperimentApiTests(unittest.TestCase):
             raise SQLAlchemyError('failure after audit insert')
 
         with patch('src.database.interactions.recommendation_serves._create', side_effect=fail_after_insert):
-            response = self.app(self.experiment()).test_client().get('/recommend/warm')
+            response = self.app(self.experiment()).test_client().get('/recommend/1001')
         self.assertEqual(response.status_code, 503)
         self.assertEqual(recommendation_serves.list_records(), [])
         self.assertEqual(len(experiment_assignments.list_records()), 1)
@@ -357,7 +357,7 @@ class ExperimentApiTests(unittest.TestCase):
     def test_embedded_model_version_is_actual_even_when_config_requests_another(self):
         self.model['update_metadata'] = {'version': 'embedded-v2'}
         experiment = self.experiment(control_version='baseline-v1')
-        response = self.app(experiment).test_client().get('/recommend/warm')
+        response = self.app(experiment).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(self.audit().model_version, 'embedded-v2')
         self.assertIsNone(self.audit().experiment_assignment_id)
@@ -365,9 +365,9 @@ class ExperimentApiTests(unittest.TestCase):
     def test_request_validation_and_model_unavailability_do_not_assign(self):
         app = self.app(self.experiment(treatment_allocation='1'), provider=Mock())
         client = app.test_client()
-        self.assertEqual(client.get('/recommend/warm?variant=treatment').status_code, 400)
+        self.assertEqual(client.get('/recommend/1001?variant=treatment').status_code, 400)
         app.extensions['recommendation_model'] = None
-        self.assertEqual(client.get('/recommend/warm').status_code, 503)
+        self.assertEqual(client.get('/recommend/1001').status_code, 503)
         self.assertEqual(experiment_assignments.list_records(), [])
         self.assertEqual(recommendation_serves.list_records(), [])
 
@@ -375,23 +375,23 @@ class ExperimentApiTests(unittest.TestCase):
         provider = Mock()
         app = self.app(self.experiment(treatment_allocation='1'), provider=provider)
         with patch('src.service.api.user_movie_history.get_user_history', side_effect=SQLAlchemyError('history failure')):
-            response = app.test_client().get('/recommend/warm')
+            response = app.test_client().get('/recommend/1001')
         self.assertEqual(response.status_code, 503)
         provider.assert_not_called()
         self.assertEqual(experiment_assignments.list_records(), [])
         self.assertEqual(recommendation_serves.list_records(), [])
 
     def test_live_history_exclusions_are_passed_to_treatment_and_enforced(self):
-        stream_events.create(user_id='warm', event_type='watch', event_time=self.now, movie_id='movie-1')
+        stream_events.create(user_id='1001', event_type='watch', event_time=self.now, movie_id='movie-1')
         provider = Mock(return_value=self.treatment_result())
-        response = self.app(self.experiment(treatment_allocation='1'), provider=provider).test_client().get('/recommend/warm')
+        response = self.app(self.experiment(treatment_allocation='1'), provider=provider).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertIn('movie-1', provider.call_args.args[0].exclude_movie_ids)
         self.assertNotIn('movie-1', response.get_data(as_text=True).split(','))
         self.assertIsNone(self.audit().experiment_assignment_id)
 
     def test_unknown_actual_version_cannot_create_a_control_exposure(self):
-        response = self.app(self.experiment(control_version='unknown'), config={'MODEL_VERSION': 'unknown'}).test_client().get('/recommend/warm')
+        response = self.app(self.experiment(control_version='unknown'), config={'MODEL_VERSION': 'unknown'}).test_client().get('/recommend/1001')
         self.assert_plain(response)
         self.assertEqual(self.audit().model_version, 'unknown')
         self.assertIsNone(self.audit().experiment_assignment_id)
@@ -401,8 +401,8 @@ class ExperimentApiTests(unittest.TestCase):
             experiment_id=UUID(int=4), control_version='A', treatment_allocation='0.5',
             treatment_policy=POLICY, treatment_version=treatment_version('B', CostAwareConfig()),
         )
-        self.assertEqual(assigned_variant(experiment.experiment_id, 'warm', Decimal('.5')), 'treatment')
-        self.assertEqual(assigned_variant(experiment.experiment_id, 'other', Decimal('.5')), 'control')
+        self.assertEqual(assigned_variant(experiment.experiment_id, '5001', Decimal('.5')), 'treatment')
+        self.assertEqual(assigned_variant(experiment.experiment_id, '1009', Decimal('.5')), 'control')
 
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -417,12 +417,12 @@ class ExperimentApiTests(unittest.TestCase):
                 CONTROL_MODEL_VERSION='A', TREATMENT_MODEL_VERSION='B',
             )
             app = create_app(user_lookup=adult_lookup, profile_store=self.store, config=settings,
-                             experiment_eligibility=lambda context: context.user_id != 'outside')
+                             experiment_eligibility=lambda context: context.user_id != '1008')
             registry = app.extensions['model_registry']
             entered, release = Event(), Event()
 
             def hold(bundle, user_id, **kwargs):
-                if user_id == 'outside' and not release.is_set():
+                if user_id == '1008' and not release.is_set():
                     entered.set()
                     assert release.wait(5)
                 return recommend(bundle, user_id, **kwargs)
@@ -430,12 +430,12 @@ class ExperimentApiTests(unittest.TestCase):
             statuses = []
 
             def request_default():
-                statuses.append(app.test_client().get('/recommend/outside').status_code)
+                statuses.append(app.test_client().get('/recommend/1008').status_code)
 
             with patch('src.service.api.recommend', side_effect=hold), patch.object(
                     movies, 'get_license_costs', side_effect=lambda ids: dict.fromkeys(ids, '1.00')):
-                before_control = app.test_client().get('/recommend/other')
-                before_treatment = app.test_client().get('/recommend/warm')
+                before_control = app.test_client().get('/recommend/1009')
+                before_treatment = app.test_client().get('/recommend/5001')
                 self.assertNotIn('movie-1', before_treatment.get_data(as_text=True).split(','))
                 self.assertIn('movie-0', before_treatment.get_data(as_text=True).split(','))
                 worker = Thread(target=request_default)
@@ -450,28 +450,28 @@ class ExperimentApiTests(unittest.TestCase):
                     release.set()
                     worker.join(5)
                 self.assertEqual(statuses, [200])
-                self.assertEqual(app.test_client().get('/recommend/outside').status_code, 200)
-                after_control = app.test_client().get('/recommend/other')
-                after_treatment = app.test_client().get('/recommend/warm')
+                self.assertEqual(app.test_client().get('/recommend/1008').status_code, 200)
+                after_control = app.test_client().get('/recommend/1009')
+                after_treatment = app.test_client().get('/recommend/5001')
                 self.assertEqual(before_control.data, after_control.data)
                 self.assertEqual(before_treatment.data, after_treatment.data)
 
             records = recommendation_serves.list_records()
             self.assertEqual(len(records), 6)
-            for user, version in (('other', 'A'), ('warm', 'B')):
+            for user, version in (('1009', 'A'), ('5001', 'B')):
                 arm = [row for row in records if row.user_id == user]
                 self.assertEqual(len(arm), 2)
                 self.assertEqual({row.model_version for row in arm}, {version})
                 self.assertIsNotNone(arm[0].experiment_assignment_id)
                 self.assertEqual(arm[0].experiment_assignment_id, arm[1].experiment_assignment_id)
-            self.assertEqual({row.model_version for row in records if row.user_id == 'outside'}, {'A', 'C'})
-            self.assertTrue(all(row.experiment_assignment_id is None for row in records if row.user_id == 'outside'))
-            self.assertTrue(all(row.model_route.startswith('cost_aware:') for row in records if row.user_id == 'warm'))
+            self.assertEqual({row.model_version for row in records if row.user_id == '1008'}, {'A', 'C'})
+            self.assertTrue(all(row.experiment_assignment_id is None for row in records if row.user_id == '1008'))
+            self.assertTrue(all(row.model_route.startswith('cost_aware:') for row in records if row.user_id == '5001'))
 
             app = create_app(user_lookup=adult_lookup, profile_store=self.store, config=settings | {'TREATMENT_MODEL_VERSION': 'missing'})
-            fallback = app.test_client().get('/recommend/warm')
+            fallback = app.test_client().get('/recommend/5001')
             self.assertEqual(fallback.status_code, 200)
             records = recommendation_serves.list_records()
             self.assertEqual(len(records), 7)
-            fallback_record, = [row for row in records if row.user_id == 'warm' and row.experiment_assignment_id is None]
+            fallback_record, = [row for row in records if row.user_id == '5001' and row.experiment_assignment_id is None]
             self.assertEqual(fallback_record.model_version, 'A')

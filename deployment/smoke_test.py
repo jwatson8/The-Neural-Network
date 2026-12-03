@@ -26,9 +26,18 @@ def main():
     cold = [str(uid) for uid in profiles if not model['seen'].get(str(uid))][:2]
     assert len(known) == 3 and len(cold) == 2, 'Need warm users and seeded cold users'
     catalog = {str(movie['movie_id']) for movie in model['movies']}
-    unknown = 'docker-smoke-unknown'
-    while unknown in model['ui'] or unknown in profiles:
-        unknown += '-new'
+    # A malformed ID can never be a course user; a well-formed number this high is
+    # above the course User API's range (1..~992619) and absent from the fixture.
+    malformed = 'docker-smoke-unknown'
+    unknown = 2_000_000_000
+    while str(unknown) in model['ui'] or str(unknown) in profiles:
+        unknown += 1
+    unknown = str(unknown)
+    # Without a configured User API (CI), unknown users are still created and queued.
+    # With the real API they are "not found" and nothing is written.
+    lookup_configured = bool(os.getenv('USER_LOOKUP_URL_TEMPLATE', '').strip())
+    # Earlier smoke runs on a long-lived database may have left rows behind.
+    existed = {uid: user_records.get(uid) is not None for uid in (malformed, unknown)}
     with urllib.request.urlopen(base + '/health', timeout=2) as response:
         assert response.status == 200
     assert user_records.get(known[0]) is not None, 'Seed users were not rolled up'
@@ -39,7 +48,8 @@ def main():
     assert user_movie_history.get(known[0], seen_movie) is not None, 'User/movie history was not rolled up'
     assert cold_start_profiles.get(cold[0]) is not None, 'Seed cold-start profiles were not inserted'
     outputs = []
-    for category, users in [('warm', known), ('cached-cold', cold), ('unknown-fallback', [unknown])]:
+    for category, users in [('warm', known), ('cached-cold', cold),
+                            ('malformed-id', [malformed]), ('unknown-fallback', [unknown])]:
         for uid in users:
             started = time.perf_counter()
             with urllib.request.urlopen(base + '/recommend/' + urllib.parse.quote(uid, safe=''), timeout=2) as response:
@@ -54,7 +64,7 @@ def main():
             seen_ids = {str(model['movies'][i]['movie_id']) for i in model['seen'].get(uid, set())}
             assert not set(ids) & seen_ids, 'Already-seen movies returned'
             assert elapsed < 0.6, f'{uid}: response took {elapsed:.3f}s'
-            if category == 'unknown-fallback':
+            if category in ('malformed-id', 'unknown-fallback'):
                 # No age on file and no successful lookup: served as under 13.
                 certifications = movies.get_us_certifications(ids)
                 assert len(certifications) == len(ids), 'Recommended movies missing from the catalog table'
@@ -63,7 +73,15 @@ def main():
             outputs.append(body)
             print(f'PASS {category} user={uid} movies={len(ids)} elapsed_ms={elapsed * 1000:.1f}')
     assert recommendation_serves.search(user_id=known[0], limit=1).records, 'Recommendation serves were not audited'
-    assert cold_start_jobs.get(unknown) is not None, 'Unknown users were not queued for profile generation'
+    if not existed[malformed]:
+        assert user_records.get(malformed) is None, 'Malformed user ID created a user row'
+        assert cold_start_jobs.get(malformed) is None, 'Malformed user ID was queued for profile generation'
+    if lookup_configured:
+        if not existed[unknown]:
+            assert user_records.get(unknown) is None, 'User the API does not know created a user row'
+            assert cold_start_jobs.get(unknown) is None, 'User the API does not know was queued'
+    else:
+        assert cold_start_jobs.get(unknown) is not None, 'Unknown users were not queued for profile generation'
     assert len(set(outputs[:3])) > 1, 'Warm sample received identical lists'
     print('PASS HTTP smoke checks. This does not test live LLM generation or course traffic.')
 

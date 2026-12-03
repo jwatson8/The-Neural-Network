@@ -138,9 +138,9 @@ class FetchUserTests(unittest.TestCase):
             with self.subTest(code=error.code), \
                     patch('src.service.user_lookup.urlopen', side_effect=error), \
                     self.assertRaises(UserNotFoundError):
-                fetch_user('ghost', 0.1)
+                fetch_user('3001', 0.1)
         with self.respond({}), self.assertRaises(UserNotFoundError):
-            fetch_user('ghost', 0.1)
+            fetch_user('3001', 0.1)
 
 
 class ResolveAgeTests(DatabaseTestCase):
@@ -152,30 +152,30 @@ class ResolveAgeTests(DatabaseTestCase):
         lookup.assert_not_called()
 
     def test_stub_user_is_looked_up_and_every_field_is_saved(self):
-        users.create(user_id='stub')
+        users.create(user_id='3004')
         record = {'user_id': 'stub', 'age': '16', 'occupation': 'student', 'gender': 'F',
                   'self_description_likes': 'space', 'self_description_dislikes': 'gore'}
-        result = resolve_age('stub', lookup=Mock(return_value=record))
+        result = resolve_age('3004', lookup=Mock(return_value=record))
         self.assertEqual((result.age, result.source), (16, 'api'))
-        saved = users.get('stub')
+        saved = users.get('3004')
         self.assertEqual((saved.age, saved.occupation, saved.gender, saved.self_description_likes,
                           saved.self_description_dislikes), (16, 'student', 'F', 'space', 'gore'))
 
     def test_new_user_skips_database_read(self):
-        users.create(user_id='new')
+        users.create(user_id='1010')
         with patch('src.service.user_lookup.users.get') as get:
-            result = resolve_age('new', known_absent=True, lookup=lookup_age(30))
+            result = resolve_age('1010', known_absent=True, lookup=lookup_age(30))
         get.assert_not_called()
         self.assertEqual(result.age, 30)
 
     def test_invalid_descriptive_field_still_saves_age(self):
-        users.create(user_id='long')
-        resolve_age('long', lookup=Mock(return_value={'age': 40, 'gender': 'x' * 51}))
-        saved = users.get('long')
+        users.create(user_id='3002')
+        resolve_age('3002', lookup=Mock(return_value={'age': 40, 'gender': 'x' * 51}))
+        saved = users.get('3002')
         self.assertEqual((saved.age, saved.gender), (40, None))
 
     def test_failures_return_unknown_age(self):
-        users.create(user_id='u')
+        users.create(user_id='3005')
         cases = {
             'not_found': UserNotFoundError(),
             'timeout': socket.timeout(),
@@ -183,20 +183,20 @@ class ResolveAgeTests(DatabaseTestCase):
         }
         for source, error in cases.items():
             with self.subTest(source=source):
-                result = resolve_age('u', lookup=Mock(side_effect=error))
+                result = resolve_age('3005', lookup=Mock(side_effect=error))
                 self.assertEqual((result.age, result.source), (None, source))
-        url_timeout = resolve_age('u', lookup=Mock(side_effect=URLError(TimeoutError())))
+        url_timeout = resolve_age('3005', lookup=Mock(side_effect=URLError(TimeoutError())))
         self.assertEqual(url_timeout.source, 'timeout')
         for payload, source in (({'age': None}, 'api_no_age'), ({'age': -3}, 'api_no_age'),
                                 ({'age': True}, 'api_no_age')):
             with self.subTest(payload=payload):
-                self.assertEqual(resolve_age('u', lookup=Mock(return_value=payload)).source, source)
-        self.assertIsNone(users.get('u').age)
+                self.assertEqual(resolve_age('3005', lookup=Mock(return_value=payload)).source, source)
+        self.assertIsNone(users.get('3005').age)
 
     def test_unconfigured_lookup_is_reported(self):
-        users.create(user_id='u')
+        users.create(user_id='3005')
         with patch.dict('os.environ', {'USER_LOOKUP_URL_TEMPLATE': ''}):
-            self.assertEqual(resolve_age('u').source, 'unconfigured')
+            self.assertEqual(resolve_age('3005').source, 'unconfigured')
 
 
 class AgeFilteredServingTests(DatabaseTestCase):
@@ -226,64 +226,106 @@ class AgeFilteredServingTests(DatabaseTestCase):
     def test_new_user_popularity_is_filtered_by_age(self):
         for age, allowed in ((9, ALLOWED[UNDER_13]), (15, ALLOWED[TEEN])):
             with self.subTest(age=age):
-                ids = self.get(f'new-{age}', lookup_age(age))
+                ids = self.get(f'60{age}', lookup_age(age))
                 self.assertEqual(self.route(), 'popularity_fallback')
                 self.assertLessEqual(ids, allowed)
                 self.assertIn(f'age_source=api age_bracket={age_bracket(age)}', self.log)
-                self.assertEqual(users.get(f'new-{age}').age, age)
+                self.assertEqual(users.get(f'60{age}').age, age)
+
+    def test_malformed_user_id_is_served_kid_safe_without_any_writes(self):
+        for user_id in ('Jl4zsTrR6', '007', '0', '78%208633', '-5', '1.5'):
+            with self.subTest(user_id=user_id):
+                self.serve_record.reset_mock()
+                lookup = lookup_age(35)
+                ids = self.get(user_id, lookup)
+                lookup.assert_not_called()
+                self.assertLessEqual(ids, ALLOWED[UNDER_13])
+                self.assertIn('age_source=invalid_id age_bracket=under_13', self.log)
+                self.serve_record.assert_not_called()
+        self.assertEqual(users.list_records(), [])
+        self.assertIsNone(self.store.claim_next())
 
     def test_adult_sees_r_rated_and_unrated_movies(self):
-        ids = self.get('adult', lookup_age(35))
+        ids = self.get('3006', lookup_age(35))
         self.assertTrue(ids & {movie for movie, cert in CERTS.items() if cert in ('R', None)})
 
     def test_failed_lookup_is_served_as_under_13(self):
-        ids = self.get('ghost', Mock(side_effect=UserNotFoundError()))
+        ids = self.get('3001', Mock(side_effect=UserNotFoundError()))
         self.assertLessEqual(ids, ALLOWED[UNDER_13])
         self.assertIn('age_source=not_found age_bracket=under_13', self.log)
 
+    def test_unknown_new_user_is_served_without_any_writes(self):
+        ids = self.get('3101', Mock(side_effect=UserNotFoundError()))
+        self.assertLessEqual(ids, ALLOWED[UNDER_13])
+        self.assertIn('age_source=not_found age_bracket=under_13', self.log)
+        self.assertIsNone(users.get('3101'))
+        self.assertIsNone(self.store.claim_next())
+        self.serve_record.assert_not_called()
+
+    def test_new_user_is_still_created_when_lookup_fails(self):
+        for user_id, error in (('3102', TimeoutError()), ('3103', RuntimeError('api down'))):
+            with self.subTest(user_id=user_id):
+                ids = self.get(user_id, Mock(side_effect=error))
+                self.assertLessEqual(ids, ALLOWED[UNDER_13])
+                self.assertIsNotNone(users.get(user_id))
+                self.assertEqual(self.store.claim_next()['user_id'], user_id)
+                self.assertEqual(self.serve_record.call_args.kwargs['user_id'], user_id)
+
+    def test_found_new_user_is_created_queued_and_saved(self):
+        ids = self.get('3104', lookup_age(35))
+        self.assertTrue(ids & {movie for movie, cert in CERTS.items() if cert in ('R', None)})
+        self.assertEqual(users.get('3104').age, 35)
+        self.assertEqual(self.store.claim_next()['user_id'], '3104')
+
+    def test_existing_stub_not_found_keeps_row_and_serve_record(self):
+        users.create(user_id='3105')
+        self.get('3105', Mock(side_effect=UserNotFoundError()))
+        self.assertIsNotNone(users.get('3105'))
+        self.assertEqual(self.serve_record.call_args.kwargs['user_id'], '3105')
+
     def test_existing_stub_without_age_is_looked_up(self):
-        users.create(user_id='stub')
+        users.create(user_id='3004')
         lookup = lookup_age(12)
-        ids = self.get('stub', lookup)
-        lookup.assert_called_once_with('stub')
+        ids = self.get('3004', lookup)
+        lookup.assert_called_once_with('3004')
         self.assertLessEqual(ids, ALLOWED[UNDER_13])
 
     def test_saved_age_does_not_call_the_api(self):
-        users.create(user_id='teen', age=14)
+        users.create(user_id='3007', age=14)
         lookup = Mock()
-        ids = self.get('teen', lookup)
+        ids = self.get('3007', lookup)
         lookup.assert_not_called()
         self.assertLessEqual(ids, ALLOWED[TEEN])
         self.assertIn('age_source=db age_bracket=13_17', self.log)
 
     def test_svd_route_is_filtered(self):
-        users.create(user_id='warm', age=10)
-        self.model['seen']['warm'] = set(range(10))  # SVD needs ten trained movies
-        ids = self.get('warm', Mock())
+        users.create(user_id='1001', age=10)
+        self.model['seen']['1001'] = set(range(10))  # SVD needs ten trained movies
+        ids = self.get('1001', Mock())
         self.assertEqual(self.route(), 'collaborative_svd')
         self.assertLessEqual(ids, ALLOWED[UNDER_13])
 
     def test_llm_profile_route_is_filtered(self):
-        users.create(user_id='profiled', age=10)
-        self.store.save_profile('profiled', 'action drama', '')
-        ids = self.get('profiled', Mock())
+        users.create(user_id='3003', age=10)
+        self.store.save_profile('3003', 'action drama', '')
+        ids = self.get('3003', Mock())
         self.assertEqual(self.route(), 'llm_content')
         self.assertLessEqual(ids, ALLOWED[UNDER_13])
 
     def test_serving_policy_is_versioned(self):
-        self.get('adult', lookup_age(35))
+        self.get('3006', lookup_age(35))
         self.assertIn('policy=legacy+age_filter_v1', self.log)
 
     def test_treatment_candidates_are_filtered(self):
         source = LoadedModelCandidates(self.model, self.store, self.index)
         for bracket in (UNDER_13, TEEN):
             with self.subTest(bracket=bracket):
-                pool = source(ServingRequest('other', frozenset(), age_bracket=bracket), 100)
+                pool = source(ServingRequest('1009', frozenset(), age_bracket=bracket), 100)
                 self.assertLessEqual({item.movie_id for item in pool.candidates}, ALLOWED[bracket])
 
     def test_treatment_defaults_to_strictest_bracket(self):
         pool = LoadedModelCandidates(self.model, self.store, self.index)(
-            ServingRequest('other', frozenset()), 100)
+            ServingRequest('1009', frozenset()), 100)
         self.assertLessEqual({item.movie_id for item in pool.candidates}, ALLOWED[UNDER_13])
 
 

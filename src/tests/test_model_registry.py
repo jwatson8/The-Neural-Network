@@ -14,11 +14,11 @@ from src.service.model_registry import ACTIVATION_FILE, ModelRegistry, artifact_
 
 
 def write_bundle(path, version, seen=0):
-    users = [{'user_id': user} for user in ('warm', 'other')]
+    users = [{'user_id': user} for user in ('5001', '1009')]
     movies = [{'movie_id': f'movie-{i}', 'title': f'Adventure number {i}'} for i in range(22)]
     events = [dict(timestamp='2026-01-01', user_id=user, movie_id=f'movie-{movie}',
                    event_type='rating', rating=9)
-              for user, movie in [('warm', seen), ('other', (seen + 1) % len(movies))]]
+              for user, movie in [('5001', seen), ('1009', (seen + 1) % len(movies))]]
     model = fit(events, users, movies)
     model['update_metadata'] = dict(version=version, training_end_exclusive='2026-01-02T00:00:00Z')
     joblib.dump(model, path)

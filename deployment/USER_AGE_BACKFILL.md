@@ -1,145 +1,121 @@
 # Historical user age backfill
 
-Use this one-off job to populate missing `users.age` values for incident
-investigation and postmortem analysis. The column already exists. No migration
-is required. The job fills only NULL ages on existing users. It runs independently
-of recommendation serving, Kafka, cold-start jobs, and LLM profile generation.
+A one-off job that fills NULL `users.age` values from the course User API. No
+migration is needed. It only writes rows whose age is still NULL, so ages set by
+serving are never overwritten, and it is safe to rerun. It runs independently of
+recommendation serving, Kafka, cold-start jobs and LLM profile generation.
 
-## Prepare the approved VM and image
+## API contract (verified 2026-12-02 from the VM)
 
-Run these commands from the deployed checkout on the authorized VM, normally
-`/home/the-neural-network`. Confirm the existing `database` service is healthy.
-The `the-neural-network` Compose project defines `cold-start-worker` under the
-`live` profile. The one-off command below uses its network and environment and
-replaces its normal worker command. `--no-deps` leaves service startup alone.
+- `GET http://<courseURL>:8080/user/1,2,3` returns a JSON array of user objects
+  with integer `user_id` and `age` (plus fields the job ignores). No token needed.
+- 200 IDs per request works (about 66 KB, a few milliseconds).
+- If **any** requested ID is unknown, the whole request fails with
+  `HTTP 400 {"message": "user not found"}`.
+- The API knew IDs **1..992619** with no gaps (largest ID found by binary search;
+  a random 200 from that range all returned).
 
-Keep the VM's existing `.env` private. Compose maps `POSTGRES_PASSWORD` and the
-configured `POSTGRES_DB` and `POSTGRES_USER` to the worker's database connection
-settings. `USER_API_BEARER_TOKEN` comes from that same private configuration when
-the API requires it. Export the confirmed bulk URL template as
-`USER_BULK_LOOKUP_URL_TEMPLATE` in the Docker operator's shell and pass it by name.
-It takes precedence over `USER_LOOKUP_URL_TEMPLATE`, which the live worker uses
-for single-user lookups. Keep its value out of command history and logs. Keep
-`DATABASE_ECHO` disabled. Normal deployment already records its image tag in
-`state/deployed-commit.txt`.
+## What the job does
+
+1. Finds the API's largest ID by binary search over single-ID requests (about
+   31, paced like any other request) and logs it as
+   `user_age_max_id_probe max_user_id=...`. `--max-user-id N` skips the probe.
+   The search assumes API IDs run 1..N without gaps, which held on 2026-12-02.
+   It uses the API's maximum, not the database's: the database's largest
+   numeric ID is junk (2147067285).
+2. Fixes a UTC cutoff and pages through users with `age IS NULL` and
+   `first_seen <= cutoff`, ordered by `user_id` as text, up to 200 per page.
+3. Skips junk IDs without a request: anything that is not a plain number (no
+   sign, no leading zero), and numbers above the API's largest ID. On 2026-12-02 the
+   users table held 2,784 non-numeric and 4,982 out-of-range junk stubs.
+4. Sends one GET per page. If it fails with "user not found", the page is split in
+   halves until the unknown IDs are isolated; those count as missing users and the
+   rest of the page is still filled.
+5. Writes the page's ages in one UPDATE guarded by `age IS NULL`.
+
+Any other error (auth, wrong response shape, write failure, exhausted retries)
+stops the run with a nonzero exit; committed pages stay. Transient errors (429,
+5xx, timeouts, connection resets) get two retries by default, with jittered
+backoff capped at 30 seconds including `Retry-After`. The rate cap covers
+retries. Progress and summary lines are JSON counts only, with no IDs or ages.
+
+Modes: `--dry-run` (the default) reads the database only. `--verify-api` calls the
+API for at most 20 candidates and never writes. `--apply --confirm-api-contract`
+is the only mode that writes. `--verify-api` and `--apply` probe the largest ID
+first; `--dry-run` makes no API calls at all.
+
+## Run it on the VM
+
+From `/home/the-neural-network`. Your user cannot read `.env`, so `docker compose`
+needs `sudo`. `DATABASE_ECHO` must be off.
 
 ```sh
 export DEPLOY_TAG="$(cat state/deployed-commit.txt)"
-docker compose -p the-neural-network --profile live ps database
-docker compose -p the-neural-network --profile live run --rm --no-deps -T \
-  --pull never cold-start-worker cat /app/build-revision.txt
-docker compose -p the-neural-network --profile live run --rm --no-deps -T \
-  --pull never cold-start-worker python -m src.database.backfill_user_ages --help
-```
+export APPROVED_BULK_RPS=1          # agreed request rate for the course API
 
-Compare the revision to the approved build. The module invocation should display
-its CLI help. Use the normal deployment process if the image is absent or stale.
-
-## Verify the API contract
-
-Confirm the exact bulk route, allowed authentication, and request encoding with
-the API owner or an approved test environment. The adapter expects a direct
-HTTP GET with individually URL-encoded IDs and literal comma separators in one
-`{user_ids}` or `{user_id}` path or query slot. It expects one object containing
-the `users` array. Each record must contain the exact requested string
-`user_id`, including leading zeros, and may contain `age`. A missing or null age
-leaves the database value NULL. An omitted requested ID is counted as a missing
-user. Confirm those omission semantics against the course API. Confirm with the
-API owner or a permitted bulk test that 200 IDs work in one request with the
-configured route and encoding. Use the CLI's write-free sample, capped at 20
-candidates, to check the response from the VM.
-
-Run only one backfill at a time. Confirm a course API request budget and use it
-in the commands below. **1 request per second is illustrative.** The configured
-cap covers retries.
-
-```sh
 backfill() {
-  docker compose -p the-neural-network --profile live run --rm --no-deps -T \
-    --pull never -e USER_BULK_LOOKUP_URL_TEMPLATE cold-start-worker \
+  sudo DEPLOY_TAG="$DEPLOY_TAG" docker compose -p the-neural-network --profile live \
+    run --rm --no-deps -T --pull never cold-start-worker \
     python -m src.database.backfill_user_ages "$@"
 }
 
-# Database-only preview. No writes or HTTP requests.
-backfill --dry-run --limit 100
+# 0. The image matches the deployed commit
+sudo DEPLOY_TAG="$DEPLOY_TAG" docker compose -p the-neural-network --profile live \
+  run --rm --no-deps -T --pull never cold-start-worker cat /app/build-revision.txt
 
-# Set APPROVED_BULK_RPS to the rate agreed with the API owner.
-# Read-only sample. Review matched and missing counts and average API latency.
-backfill --verify-api --limit 20 --max-requests-per-second "${APPROVED_BULK_RPS:?set approved rate}"
+# 1. Database-only preview
+backfill --dry-run --limit 1000
+
+# 2. Read-only API check on up to 20 users: check the probed max_user_id
+#    (992619 on 2026-12-02) and that matched_records is > 0
+backfill --verify-api --limit 20 --max-requests-per-second "$APPROVED_BULK_RPS"
+
+# 3. Limited write: two pages
+backfill --apply --confirm-api-contract --limit 400 \
+  --max-requests-per-second "$APPROVED_BULK_RPS"
+
+# 4. Full run
+backfill --apply --confirm-api-contract \
+  --max-requests-per-second "$APPROVED_BULK_RPS"
 ```
 
-A response with zero matched records provides no evidence about identity or age
-mapping. Investigate mismatched identities, contract failures, and surprising
-missing or invalid counts before proceeding. Keep identifiers, ages, bearer
-tokens, and raw response bodies out of shared logs or tickets.
+The job uses `USER_LOOKUP_URL_TEMPLATE` from `.env` (`.../user/{user_id}`); the
+comma-joined IDs fill that slot. `USER_BULK_LOOKUP_URL_TEMPLATE` overrides it if
+exported and passed with `-e USER_BULK_LOOKUP_URL_TEMPLATE`.
 
-## Apply and monitor
+About 965,800 in-range users were missing an age on 2026-12-02: roughly 4,830
+requests, or about 80 minutes at 1 request per second. Use `users_per_second`
+from step 3 for a better estimate. In the summary, check `batches_split` and
+`missing_users`: both should be near zero inside the API range. If they are
+not, the API's IDs have gaps, and the probed maximum may also be too low: pass a
+known value with `--max-user-id` instead. Watch serving
+latency, database lock waits (`pg_stat_activity`) and API throttling during
+step 3, and stop with Ctrl-C if they regress. Rerunning picks up where the
+previous run left off, because filled users drop out of the candidate list.
 
-After contract, request-rate, and disposable PostgreSQL concurrency verification,
-record the aggregate baseline below. Run a limited apply before removing the
-candidate cap. An explicit `--apply --confirm-api-contract` enables writes.
-
-```sh
-# Limited apply, at most two full 200-ID batches.
-backfill --apply --confirm-api-contract --batch-size 200 --limit 400 \
-  --max-requests-per-second "${APPROVED_BULK_RPS:?set approved rate}" --api-retries 2 --api-timeout 3
-
-# Full apply after reviewing the limited run.
-backfill --apply --confirm-api-contract --batch-size 200 \
-  --max-requests-per-second "${APPROVED_BULK_RPS:?set approved rate}" --api-retries 2 --api-timeout 3
-```
-
-Batches default to 200 IDs. Requests are sequential and unpaced when the rate
-option is omitted. The request timeout defaults to 3 seconds. Transient failures
-get two retries by default, configurable from zero to five. Backoff uses jitter
-and caps the retry delay at 30 seconds, including a valid `Retry-After`. Pacing
-may lengthen the wait. Authentication and contract errors stop immediately.
-A batch failure or exhausted retries returns a nonzero exit status.
-
-Watch the aggregate progress and summary lines for retries and failed batches.
-Compare serving latency and errors in the existing monitoring dashboards with
-their pre-run baseline. Check database lock waits in `pg_stat_activity` and
-watch database resource usage and course API throttling during the limited run.
-Pause or stop if these regress. Estimate total time by dividing the baseline
-NULL count by the measured `users_per_second` from a representative apply run.
-Use end-to-end throughput, including retries, pacing, and writes. A small API
-sample measures request latency only.
-
-Use Ctrl-C to interrupt the foreground job. Confirm it has stopped before
-rerunning. Committed batches remain in place, and the NULL guard protects ages
-written by serving or earlier backfill attempts. A rerun starts a new scan with a
-new UTC cutoff and can retry unresolved users. Each invocation uses one cutoff
-across separate page transactions. Missing users and invalid ages can remain NULL
-after a successful scan, and a later scan may find additional candidates. The
-backfill stores the age supplied at lookup time. Historical analysis that needs
-age as of an incident requires a source with that time reference.
+The stored age is the age the API reports now, not the age at the time of any
+historical event.
 
 ## Verify database results
 
-Run this read-only aggregate once before apply and once afterward using the
-same recorded UTC cutoff. The audit cutoff fixes the comparison cohort
-independently of the CLI's per-run cutoff. Choose a quiet period for these
-counts, which can scan the user table.
+Run once before step 3 and once after step 4 with the same `audit_cutoff`.
 
 ```sh
-audit_cutoff="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-# Reuse the same audit_cutoff value for the after query.
-docker compose -p the-neural-network --profile live exec -T database \
+audit_cutoff="$(date -u +%Y-%m-%dT%H:%M:%SZ)"   # reuse this value for the after query
+sudo docker compose -p the-neural-network --profile live exec -T database \
   sh -c 'exec psql -X -v ON_ERROR_STOP=1 -v audit_cutoff="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   sh "$audit_cutoff" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '30s';
 SELECT count(*) AS historical_users,
        count(age) AS populated_ages,
-       count(*) FILTER (WHERE age IS NULL) AS remaining_null_ages,
-       count(*) FILTER (WHERE age < 0) AS negative_ages
+       count(*) FILTER (WHERE age IS NULL) AS remaining_null_ages
 FROM users
 WHERE first_seen <= :'audit_cutoff'::timestamptz;
 COMMIT;
 SQL
 ```
 
-Compare the populated and remaining NULL counts with the job summary. Concurrent
-serving writes and differences between the audit and job cutoffs can affect the
-comparison. Preserve aggregate verification evidence and investigate unexplained
-differences before running another apply.
+After the full run, `remaining_null_ages` should be close to the junk count
+(about 7,800) plus users first seen during the run. Serving writes between the
+two queries also affect the comparison.

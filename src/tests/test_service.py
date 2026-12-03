@@ -63,8 +63,8 @@ def make_model():
     return {
         'movies': movies,
         'mi': {movie['movie_id']: index for index, movie in enumerate(movies)},
-        'ui': {'warm': 0},
-        'seen': {'warm': {0}},
+        'ui': {'1001': 0},
+        'seen': {'1001': {0}},
         'user_factors': np.array([[1.0, 0.0]]),
         'movie_factors': factors,
         'vectorizer': Vectorizer(),
@@ -112,7 +112,7 @@ class ServiceTests(unittest.TestCase):
         )
 
     def test_recommendation_is_plain_text_up_to_twenty_ids(self):
-        response = self.client.get('/recommend/warm')
+        response = self.client.get('/recommend/1001')
         ids = response.get_data(as_text=True).split(',')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers['X-Model-Version-ID'], 'test')
@@ -124,7 +124,7 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn('\n', response.get_data(as_text=True))
 
     def test_recommendation_rejects_unsupported_query_and_logs_sanitized_error(self):
-        response = self.client.get('/recommend/warm?private-field=secret-value')
+        response = self.client.get('/recommend/1001?private-field=secret-value')
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()['error'], 'Bad Request')
@@ -138,7 +138,7 @@ class ServiceTests(unittest.TestCase):
             'src.service.api.recommend',
             return_value=(['invalid\nmovie-id'], 'collaborative_svd'),
         ):
-            response = self.client.get('/recommend/warm')
+            response = self.client.get('/recommend/1001')
 
         self.assertEqual(response.status_code, 500)
         self.assertFalse(self.create_recommendation_serve.called)
@@ -147,12 +147,12 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(records[0].source, 'recommendation_api')
 
     def test_recommendation_is_written_to_database_audit(self):
-        response = self.client.get('/recommend/warm')
+        response = self.client.get('/recommend/1001')
 
         self.assertEqual(response.status_code, 200)
-        self.assertIsNotNone(users.get('warm'))
+        self.assertIsNotNone(users.get('1001'))
         audit = self.create_recommendation_serve.call_args.kwargs
-        self.assertEqual(audit['user_id'], 'warm')
+        self.assertEqual(audit['user_id'], '1001')
         self.assertEqual(audit['model_route'], 'popularity_fallback')
         self.assertEqual(audit['model_version'], 'test')
         self.assertEqual(
@@ -163,10 +163,10 @@ class ServiceTests(unittest.TestCase):
         self.assertLessEqual(len(audit['recommendations']), 20)
 
     def test_existing_user_with_trained_factors_uses_svd_without_database_history(self):
-        self.app.extensions['recommendation_model']['seen']['warm'] = set(range(10))
-        users.create(user_id='warm')
+        self.app.extensions['recommendation_model']['seen']['1001'] = set(range(10))
+        users.create(user_id='1001')
 
-        response = self.client.get('/recommend/warm')
+        response = self.client.get('/recommend/1001')
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -176,11 +176,11 @@ class ServiceTests(unittest.TestCase):
 
     def test_svd_requires_current_history_and_ten_trained_movies(self):
         model = self.app.extensions['recommendation_model']
-        model['seen']['warm'] = set(range(10))
-        self.record_watches('warm', [f'movie-{index}' for index in range(10)])
+        model['seen']['1001'] = set(range(10))
+        self.record_watches('1001', [f'movie-{index}' for index in range(10)])
         self.create_recommendation_serve.reset_mock()
 
-        response = self.client.get('/recommend/warm')
+        response = self.client.get('/recommend/1001')
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -190,12 +190,12 @@ class ServiceTests(unittest.TestCase):
 
     def test_database_history_excludes_movies_not_in_trained_seen_snapshot(self):
         model = self.app.extensions['recommendation_model']
-        model['seen']['warm'] = set(range(10))
+        model['seen']['1001'] = set(range(10))
         dynamic_movie = 'movie-10'
-        self.record_watches('warm', [f'movie-{index}' for index in range(10)] + [dynamic_movie])
+        self.record_watches('1001', [f'movie-{index}' for index in range(10)] + [dynamic_movie])
         self.create_recommendation_serve.reset_mock()
 
-        response = self.client.get('/recommend/warm')
+        response = self.client.get('/recommend/1001')
 
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(dynamic_movie, response.get_data(as_text=True).split(','))
@@ -203,7 +203,7 @@ class ServiceTests(unittest.TestCase):
     def test_database_audit_failure_returns_service_unavailable(self):
         self.create_recommendation_serve.side_effect = SQLAlchemyError('database unavailable')
 
-        response = self.client.get('/recommend/warm')
+        response = self.client.get('/recommend/1001')
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json()['error'], 'Service Unavailable')
@@ -226,7 +226,7 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(self.create_recommendation_serve.called)
 
     def test_method_not_allowed_preserves_allow_header(self):
-        response = self.client.post('/recommend/warm')
+        response = self.client.post('/recommend/1001')
 
         self.assertEqual(response.status_code, 405)
         self.assertIn('GET', response.headers['Allow'])
@@ -278,59 +278,59 @@ class ServiceTests(unittest.TestCase):
 
     def test_unexpected_error_returns_generic_internal_server_error(self):
         with patch('src.service.api.recommend', side_effect=RuntimeError('private detail')):
-            response = self.client.get('/recommend/warm')
+            response = self.client.get('/recommend/1001')
         self.assertEqual(response.status_code, 500)
         self.assertEqual(response.get_json()['error'], 'Internal Server Error')
         self.assertNotIn('private detail', response.get_data(as_text=True))
 
     def test_unknown_id_gets_fast_fallback_and_is_queued(self):
-        response = self.client.get('/recommend/new-user')
+        response = self.client.get('/recommend/1002')
         ids = response.get_data(as_text=True).split(',')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(ids), 20)
         job = self.store.claim_next()
-        self.assertEqual(job['user_id'], 'new-user')
+        self.assertEqual(job['user_id'], '1002')
 
     def test_cold_start_database_failure_falls_back_to_recommendation(self):
         with patch.object(self.store, 'get_profile', side_effect=RuntimeError('database unavailable')):
-            response = self.client.get('/recommend/contended-user')
+            response = self.client.get('/recommend/1004')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.get_data(as_text=True).split(',')), 20)
 
     def test_existing_user_without_profile_uses_popularity_without_new_job(self):
-        users.create(user_id='cold-user', self_description_likes='unique-tag')
+        users.create(user_id='1005', self_description_likes='unique-tag')
         movies.create_missing_many([
             {'movie_id': 'action-db', 'title': 'Unique pick', 'genres': 'unique-tag', 'popularity': 1},
             {'movie_id': 'drama-db', 'title': 'Drama pick', 'genres': 'Drama', 'popularity': 100},
         ])
 
-        response = self.client.get('/recommend/cold-user')
+        response = self.client.get('/recommend/1005')
         ids = response.get_data(as_text=True).split(',')
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('action-db', ids)
         self.assertIsNone(self.store.claim_next())
 
     def test_new_user_uses_popularity_even_if_present_in_model(self):
-        self.app.extensions['recommendation_model']['seen']['warm'] = set(range(10))
-        response = self.client.get('/recommend/warm')
+        self.app.extensions['recommendation_model']['seen']['1001'] = set(range(10))
+        response = self.client.get('/recommend/1001')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.create_recommendation_serve.call_args.kwargs['model_route'],
                          'popularity_fallback')
-        self.assertEqual(self.store.claim_next()['user_id'], 'warm')
+        self.assertEqual(self.store.claim_next()['user_id'], '1001')
 
     def test_new_user_and_job_creation_rolls_back_together(self):
         with patch('src.database.interactions.cold_start_jobs._enqueue',
                    side_effect=SQLAlchemyError('unavailable')):
-            response = self.client.get('/recommend/new-user')
+            response = self.client.get('/recommend/1002')
         self.assertEqual(response.status_code, 503)
-        self.assertIsNone(users.get('new-user'))
-        self.assertIsNone(cold_start_jobs.get('new-user'))
+        self.assertIsNone(users.get('1002'))
+        self.assertIsNone(cold_start_jobs.get('1002'))
 
     def test_saved_profile_personalizes_user_without_database_account(self):
         movies.create(movie_id='profile-db', title='Profile pick', genres='unique-tag', popularity=1)
-        self.store.save_profile('profile-user', 'unique-tag', '')
+        self.store.save_profile('1003', 'unique-tag', '')
 
-        response = self.client.get('/recommend/profile-user')
+        response = self.client.get('/recommend/1003')
         ids = response.get_data(as_text=True).split(',')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(ids[0], 'movie-3')

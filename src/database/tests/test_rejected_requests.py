@@ -119,7 +119,7 @@ class RejectedRequestTests(unittest.TestCase):
         ))
         self.assertEqual(record.error_details[0], {
             "loc": ["user_id"], "type": "value_error",
-            "msg": "User identifier must contain ASCII digits",
+            "msg": "User identifier must be a positive integer without leading zeros",
         })
         self.assertEqual(record.error_details[-1]["loc"], ["movie_id"])
         self.assertTrue(all(set(d) <= {"loc", "type", "msg"} for d in record.error_details))

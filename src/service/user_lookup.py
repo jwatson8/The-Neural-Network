@@ -115,10 +115,14 @@ def resolve_age(
     known_absent: bool = False,
     lookup: Callable[[str], Mapping] | None = None,
     timeout: float = 0.1,
+    ensure_user: Callable[[], object] | None = None,
 ) -> AgeResolution:
     """Return the user's age, looking it up and saving it when our DB has none.
 
-    ``known_absent`` skips the DB read for a row this request just created.
+    ``known_absent`` skips the DB read (the caller already knows there is no age).
+    ``ensure_user`` creates a missing row: it runs for every outcome except a
+    definite "not found", before details are saved, so unknown IDs leave no row
+    while a slow or failing API never costs a real user their row.
     Any lookup failure returns ``age=None``; callers serve that as under 13.
     """
     started = time.perf_counter()
@@ -135,12 +139,18 @@ def resolve_age(
     except UserNotFoundError:
         return finish(None, 'not_found')
     except LookupNotConfiguredError:
+        if ensure_user is not None:
+            ensure_user()
         return finish(None, 'unconfigured')
     except Exception as error:
+        if ensure_user is not None:
+            ensure_user()
         if _is_timeout(error):
             return finish(None, 'timeout')
         LOGGER.warning('user_age_lookup_failed user_id=%s error_type=%s', user_id, type(error).__name__)
         return finish(None, 'error')
+    if ensure_user is not None:
+        ensure_user()
     age = _parse_age(record.get('age'))
     changes = _user_changes(record, age)
     try:

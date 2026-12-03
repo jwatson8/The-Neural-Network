@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from kafka import KafkaConsumer
 
+from src.data_quality.identifiers import is_canonical_user_id
 from src.data_quality.quality_logging import log_validation_failure
 from src.service.store import ProfileStore
 
@@ -43,7 +44,7 @@ def _error(field, message):
 
 
 def _valid_user_id(user_id):
-    return re.fullmatch(r"[0-9]+", user_id) is not None
+    return is_canonical_user_id(user_id)
 
 
 def _parse_line(topic, partition, offset, line):
@@ -59,7 +60,7 @@ def _parse_line(topic, partition, offset, line):
     if (watch or rate or account) and not _valid_user_id(user_id):
         return {
             "kind": "invalid",
-            "errors": [_error("user_id", "User identifier must contain ASCII digits")],
+            "errors": [_error("user_id", "User identifier must be a positive integer without leading zeros")],
         }
     if watch or rate:
         try:

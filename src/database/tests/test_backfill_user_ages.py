@@ -18,7 +18,9 @@ from src.database.models import User
 
 CUTOFF = datetime(2020, 1, 1, tzinfo=UTC)
 URL_TEMPLATE = "https://users.example/bulk?ids={user_ids}"
-APPLY = {"apply": True, "confirm_api_contract": True, "url_template": URL_TEMPLATE}
+APPLY = {"apply": True, "confirm_api_contract": True, "url_template": URL_TEMPLATE,
+         "max_user_id": 1000}
+NOT_FOUND = b'{"message": "user not found"}'
 
 
 @pytest.fixture
@@ -35,7 +37,7 @@ def seed(*user_ids):
 
 
 def mock_response(monkeypatch, records):
-    request = Mock(return_value=BytesIO(json.dumps({"users": records}).encode()))
+    request = Mock(return_value=BytesIO(json.dumps(records).encode()))
     monkeypatch.setattr(backfill, "urlopen", request)
     return request
 
@@ -78,19 +80,35 @@ def test_update_rejects_invalid_batch_before_any_write(database):
         users.fill_missing_ages({str(i): 25 for i in range(201)})
 
 
+@pytest.mark.parametrize("body", [
+    [{"user_id": 7, "age": 30}], {"user_id": 7, "age": 30}, {"user": {"user_id": 7, "age": 30}},
+])
+def test_single_id_accepts_list_object_or_wrapped_object(monkeypatch, body):
+    mock_response(monkeypatch, body)
+    assert backfill.fetch_bulk_ages(["7"], url_template=URL_TEMPLATE).ages == {"7": 30}
+
+
+def test_object_response_is_rejected_for_several_ids(monkeypatch):
+    mock_response(monkeypatch, {"user_id": 7, "age": 30})
+    with pytest.raises(backfill.BulkResponseError):
+        backfill.fetch_bulk_ages(["7", "8"], url_template=URL_TEMPLATE)
+
+
+def not_found_error():
+    return HTTPError("https://users.example", 400, "Bad Request", {}, BytesIO(NOT_FOUND))
+
+
 def test_bulk_request_url_auth_timeout_and_response_order(monkeypatch):
-    ids = [" 001 ", "a/b,c?%"] + [str(i) for i in range(198)]
+    ids = [str(i) for i in range(1, 201)]
     request = mock_response(monkeypatch, [
-        {"user_id": user_id, "age": age}
+        {"user_id": int(user_id), "age": age, "occupation": "ignored"}
         for age, user_id in enumerate(reversed(ids))
     ])
 
     result = backfill.fetch_bulk_ages(ids, url_template=URL_TEMPLATE, bearer_token="test-token")
     request.assert_called_once()
     http_request, = request.call_args.args
-    assert http_request.full_url.startswith(
-        "https://users.example/bulk?ids=%20001%20,a%2Fb%2Cc%3F%25,0,1,"
-    )
+    assert http_request.full_url.startswith("https://users.example/bulk?ids=1,2,3,")
     assert len(http_request.full_url.split("ids=", 1)[1].split(",")) == 200
     assert http_request.get_method() == "GET"
     assert http_request.get_header("Authorization") == "Bearer test-token"
@@ -98,54 +116,64 @@ def test_bulk_request_url_auth_timeout_and_response_order(monkeypatch):
     assert request.call_args.kwargs == {"timeout": 3.0}
     assert result.ages == {user_id: age for age, user_id in enumerate(reversed(ids))}
     assert result.missing_users == result.missing_or_invalid_ages == 0
-    with pytest.raises(ValueError):
-        backfill.fetch_bulk_ages([*ids, "extra"], url_template=URL_TEMPLATE)
-    with pytest.raises(ValueError):
-        backfill.fetch_bulk_ages(["0", "0"], url_template=URL_TEMPLATE)
+    for bad in ([*ids, "201"], ["1", "1"], ["001"], ["a"], [" 1"], ["-1"], ["0"]):
+        with pytest.raises(ValueError):
+            backfill.fetch_bulk_ages(bad, url_template=URL_TEMPLATE)
     request.assert_called_once()
 
 
 def test_bulk_partial_response_and_invalid_ages(monkeypatch):
-    ids = ["001", "absent", "missing_age", "null", "bool", "invalid", "negative", "huge"]
+    ids = ["1", "2", "3", "4", "5", "6", "7", "8"]
     request = mock_response(monkeypatch, [
-        {"user_id": "001", "age": "25"},
-        {"user_id": "missing_age"},
-        {"user_id": "null", "age": None},
-        {"user_id": "bool", "age": True},
-        {"user_id": "invalid", "age": 2.5},
-        {"user_id": "negative", "age": -1},
-        {"user_id": "huge", "age": 2**31},
+        {"user_id": 1, "age": "25"},
+        {"user_id": 3},
+        {"user_id": 4, "age": None},
+        {"user_id": 5, "age": True},
+        {"user_id": 6, "age": 2.5},
+        {"user_id": 7, "age": -1},
+        {"user_id": 8, "age": 2**31},
     ])
     result = backfill.fetch_bulk_ages(ids, url_template="https://users.example/{user_id}", timeout=1)
-    assert result == backfill.BulkAges({"001": 25}, 6, 1, invalid_ages=4)
+    assert result == backfill.BulkAges({"1": 25}, 6, 1, invalid_ages=4)
     assert request.call_args.kwargs == {"timeout": 1}
     assert request.call_args.args[0].get_header("Authorization") is None
 
 
 @pytest.mark.parametrize("records", [
     [{"age": 25}],
-    [{"user_id": "a", "age": 25}, {"user_id": "a", "age": 26}],
-    [{"user_id": "other", "age": 25}],
-    [{"user_id": " a ", "age": 25}],
-    [{"user_id": 1, "age": 25}],
+    [{"user_id": 1, "age": 25}, {"user_id": 1, "age": 26}],
+    [{"user_id": 3, "age": 25}],
+    [{"user_id": "1", "age": 25}],
+    [{"user_id": True, "age": 25}],
+    [{"user_id": 1.0, "age": 25}],
     [None],
 ])
 def test_bulk_rejects_missing_duplicate_and_mismatched_response_ids(monkeypatch, records):
     mock_response(monkeypatch, records)
     with pytest.raises(backfill.BulkResponseError):
-        backfill.fetch_bulk_ages(["a", "1"], url_template=URL_TEMPLATE)
+        backfill.fetch_bulk_ages(["1", "2"], url_template=URL_TEMPLATE)
 
 
-@pytest.mark.parametrize("body", [b"", b"{}", b"[]", b'{"users": {}}',
-                                  b'{"users": [{"user_id":"a","age":1,"age":2}]}'])
+@pytest.mark.parametrize("body", [b"", b"{}", b'{"users": []}', b'"x"',
+                                  b'[{"user_id":1,"age":1,"age":2}]'])
 def test_bulk_rejects_invalid_payloads(monkeypatch, body):
     monkeypatch.setattr(backfill, "urlopen", Mock(return_value=BytesIO(body)))
     with pytest.raises(backfill.BulkResponseError):
-        backfill.fetch_bulk_ages(["a"], url_template=URL_TEMPLATE)
+        backfill.fetch_bulk_ages(["1"], url_template=URL_TEMPLATE)
+
+
+def test_not_found_400_is_recognized_and_other_400s_are_not(monkeypatch):
+    monkeypatch.setattr(backfill, "urlopen", Mock(side_effect=not_found_error()))
+    with pytest.raises(backfill.BatchUserNotFoundError):
+        backfill.fetch_bulk_ages(["1"], url_template=URL_TEMPLATE)
+    other = HTTPError("https://users.example", 400, "Bad Request", {}, BytesIO(b'{"message":"x"}'))
+    monkeypatch.setattr(backfill, "urlopen", Mock(side_effect=other))
+    with pytest.raises(HTTPError):
+        backfill.fetch_bulk_ages(["1"], url_template=URL_TEMPLATE)
 
 
 def test_dry_run_and_default_preview_do_not_call_api_or_write(database, monkeypatch):
-    seed("a", "b", "c", "d")
+    seed("1", "2", "3", "4")
     request = Mock()
     update = Mock()
     monkeypatch.setattr(backfill, "urlopen", request)
@@ -154,18 +182,113 @@ def test_dry_run_and_default_preview_do_not_call_api_or_write(database, monkeypa
     assert backfill.run_backfill(batch_size=2, limit=3).candidates_scanned == 3
     request.assert_not_called()
     update.assert_not_called()
-    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["a", "b", "c", "d"]
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["1", "2", "3", "4"]
+
+
+def fake_api(monkeypatch, known_max):
+    """A User API that knows IDs 1..known_max and rejects any request with others."""
+    calls = []
+
+    def request(http_request, timeout):
+        ids = http_request.full_url.split("ids=", 1)[1].split(",")
+        calls.append(ids)
+        if any(int(i) > known_max for i in ids):
+            raise not_found_error()
+        return BytesIO(json.dumps([{"user_id": int(i), "age": 30} for i in ids]).encode())
+
+    monkeypatch.setattr(backfill, "urlopen", request)
+    return calls
+
+
+@pytest.mark.parametrize("known_max", [1, 2, 992619, 2**31 - 2])
+def test_max_id_probe_finds_largest_known_id(database, monkeypatch, caplog, known_max):
+    calls = fake_api(monkeypatch, known_max)
+    with caplog.at_level("INFO"):
+        stats = backfill.run_backfill(**{**APPLY, "max_user_id": None})
+    assert stats.max_user_id == known_max and stats.max_user_id_probed
+    assert all(len(ids) == 1 for ids in calls)
+    assert stats.api_requests == len(calls) <= 33
+    assert f"user_age_max_id_probe max_user_id={known_max}" in caplog.text
+
+
+def test_probed_max_filters_out_of_range_ids(database, monkeypatch):
+    seed("5", "999", "1000", "1001", "2147067285")
+    calls = fake_api(monkeypatch, 1000)
+    stats = backfill.run_backfill(**{**APPLY, "max_user_id": None})
+    assert calls[-1] == ["1000", "5", "999"]
+    assert stats.ids_skipped_out_of_range == 2 and stats.batches_split == 0
+    assert stats.rows_updated == 3
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["1001", "2147067285"]
+
+
+def test_explicit_max_skips_probe_and_dry_run_never_probes(database, monkeypatch):
+    seed("5")
+    calls = fake_api(monkeypatch, 1000)
+    stats = backfill.run_backfill(**APPLY)
+    assert calls == [["5"]] and not stats.max_user_id_probed
+    backfill.run_backfill()
+    assert calls == [["5"]]
+
+
+def test_probe_fails_when_api_does_not_know_user_one(database, monkeypatch):
+    seed("5")
+    fake_api(monkeypatch, 0)
+    write = Mock()
+    monkeypatch.setattr(users, "fill_missing_ages", write)
+    with pytest.raises(backfill.BulkResponseError, match="user 1"):
+        backfill.run_backfill(**{**APPLY, "max_user_id": None})
+    write.assert_not_called()
+
+
+def test_junk_ids_are_skipped_without_requests(database, monkeypatch):
+    seed("1", "abc", "007", "2000", "2", "78 8633")
+    request = mock_response(monkeypatch, [{"user_id": 1, "age": 30}, {"user_id": 2, "age": 40}])
+    stats = backfill.run_backfill(**APPLY)
+    request.assert_called_once()
+    assert request.call_args.args[0].full_url.endswith("ids=1,2")
+    assert stats.candidates_processed == 6
+    assert stats.ids_skipped_noncanonical == 3
+    assert stats.ids_skipped_out_of_range == 1
+    assert stats.rows_updated == 2
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["007", "2000", "78 8633", "abc"]
+
+    request.reset_mock()
+    stats = backfill.run_backfill(**APPLY)
+    request.assert_not_called()
+    assert stats.candidates_processed == 4 and stats.api_requests == 0
+
+
+def test_not_found_page_is_split_to_isolate_unknown_ids(database, monkeypatch):
+    seed("1", "2", "3", "4")
+    urls = []
+
+    def request(http_request, timeout):
+        ids = http_request.full_url.split("ids=", 1)[1].split(",")
+        urls.append(ids)
+        if "3" in ids:
+            raise not_found_error()
+        return BytesIO(json.dumps([{"user_id": int(i), "age": 20 + int(i)} for i in ids]).encode())
+
+    monkeypatch.setattr(backfill, "urlopen", request)
+    stats = backfill.run_backfill(**APPLY)
+    assert urls == [["1", "2", "3", "4"], ["1", "2"], ["3", "4"], ["3"], ["4"]]
+    assert stats.api_requests == 5 and stats.api_retry_attempts == 0
+    assert stats.batches_split == 2
+    assert stats.missing_users == 1
+    assert stats.rows_updated == 3
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["3"]
+    assert users.get("4").age == 24
 
 
 def test_apply_candidate_limit_and_report_counts(database, monkeypatch):
-    seed("a", "b", "c", "d", "e")
+    seed("1", "2", "3", "4", "5")
 
     def lookup(page, **kwargs):
-        if page == ["a", "b"]:
+        if page == ["1", "2"]:
             # Simulate a serving write while HTTP is in progress.
-            users.update("a", age=50)
-            return backfill.BulkAges({"a": 20}, 1, 0)
-        assert page == ["c"]
+            users.update("1", age=50)
+            return backfill.BulkAges({"1": 20}, 1, 0)
+        assert page == ["3"]
         return backfill.BulkAges({}, 0, 1)
 
     fetch = Mock(side_effect=lookup)
@@ -177,13 +300,13 @@ def test_apply_candidate_limit_and_report_counts(database, monkeypatch):
     assert stats.ages_retrieved == stats.missing_or_invalid_ages == stats.missing_users == 1
     assert stats.updates_skipped == 1
     assert fetch.call_count == 2
-    assert users.get("a").age == 50
-    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["b", "c", "d", "e"]
+    assert users.get("1").age == 50
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["2", "3", "4", "5"]
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 503, None])
 def test_api_failure_stops_scan_without_disclosing_error(database, monkeypatch, caplog, status):
-    seed("a", "b")
+    seed("1", "2")
     error = (HTTPError("https://users.example/private-id", status, "private-body", {}, None)
              if status else TimeoutError("private-body"))
     request = Mock(side_effect=error)
@@ -191,30 +314,30 @@ def test_api_failure_stops_scan_without_disclosing_error(database, monkeypatch, 
     with caplog.at_level("INFO"), pytest.raises(type(error)):
         backfill.run_backfill(batch_size=1, api_retries=0, **APPLY)
     request.assert_called_once()
-    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["a", "b"]
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["1", "2"]
     assert '"failed_batches": 1' in caplog.text
     assert "private-" not in caplog.text
 
 
 def test_systemic_response_error_stops_without_partial_update(database, monkeypatch):
-    seed("a", "b", "c")
+    seed("1", "2", "3")
     request = mock_response(monkeypatch, [
-        {"user_id": "a", "age": 25}, {"user_id": "other", "age": 30},
+        {"user_id": 1, "age": 25}, {"user_id": 99, "age": 30},
     ])
     with pytest.raises(backfill.BulkResponseError):
         backfill.run_backfill(batch_size=2, **APPLY)
     request.assert_called_once()
-    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["a", "b", "c"]
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["1", "2", "3"]
 
 
 def test_write_failure_stops_after_committed_page_and_rerun_is_safe(database, monkeypatch):
-    seed("a", "b", "c")
+    seed("1", "2", "3")
     fetch = Mock(side_effect=lambda page, **kwargs: backfill.BulkAges({page[0]: 25}, 0, 0))
     monkeypatch.setattr(backfill, "fetch_bulk_ages", fetch)
     fill = users.fill_missing_ages
 
     def write(ages):
-        if "a" in ages:
+        if "1" in ages:
             return fill(ages)
         raise RuntimeError("write failure")
 
@@ -223,19 +346,23 @@ def test_write_failure_stops_after_committed_page_and_rerun_is_safe(database, mo
         with pytest.raises(RuntimeError, match="write failure"):
             backfill.run_backfill(batch_size=1, **APPLY)
 
-    assert users.get("a").age == 25
-    assert [call.args[0] for call in fetch.call_args_list] == [["a"], ["b"]]
+    assert users.get("1").age == 25
+    assert [call.args[0] for call in fetch.call_args_list] == [["1"], ["2"]]
     fetch.reset_mock()
     assert backfill.run_backfill(batch_size=1, **APPLY).rows_updated == 2
-    assert [call.args[0] for call in fetch.call_args_list] == [["b"], ["c"]]
-    assert users.get("a").age == 25
+    assert [call.args[0] for call in fetch.call_args_list] == [["2"], ["3"]]
+    assert users.get("1").age == 25
 
 
-def test_cli_requires_contract_confirmation_before_access(monkeypatch):
+@pytest.mark.parametrize("argv", [
+    ["--apply", "--max-user-id", "1000"],
+    ["--verify-api", "--max-user-id", "0"],
+])
+def test_cli_requires_contract_confirmation_and_valid_max_id_before_access(monkeypatch, argv):
     read = Mock()
     monkeypatch.setattr(users, "list_missing_age_ids", read)
     monkeypatch.setenv("USER_LOOKUP_URL_TEMPLATE", URL_TEMPLATE)
-    monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--apply"])
+    monkeypatch.setattr("sys.argv", ["backfill_user_ages", *argv])
     with pytest.raises(SystemExit) as error:
         backfill.main()
     assert error.value.code == 2
@@ -261,10 +388,8 @@ def clock(monkeypatch):
     HTTPError("https://users.example", 502, "bad gateway", {}, None),
 ])
 def test_transient_failure_retries_same_page(database, monkeypatch, clock, failure):
-    seed("a", "b")
-    response = Mock(side_effect=[
-        failure, BytesIO(b'{"users":[{"user_id":"a","age":21}]}'),
-    ])
+    seed("1", "2")
+    response = Mock(side_effect=[failure, BytesIO(b'[{"user_id":1,"age":21}]')])
     monkeypatch.setattr(backfill, "urlopen", response)
     stats = backfill.run_backfill(batch_size=1, limit=1, **APPLY)
     assert response.call_count == 2
@@ -272,18 +397,18 @@ def test_transient_failure_retries_same_page(database, monkeypatch, clock, failu
     assert stats.api_requests == 2
     assert stats.api_retry_attempts == stats.candidates_processed == stats.rows_updated == 1
     clock.sleep.assert_called_once_with(1.0)
-    assert users.get("b").age is None
+    assert users.get("2").age is None
 
 
 def test_retry_exhaustion_fails_batch_and_reports_attempts(database, monkeypatch, clock, caplog):
-    seed("a", "b")
+    seed("1", "2")
     request = Mock(side_effect=TimeoutError("private-id"))
     monkeypatch.setattr(backfill, "urlopen", request)
     with caplog.at_level("INFO"), pytest.raises(TimeoutError):
         backfill.run_backfill(batch_size=1, **APPLY)
     assert request.call_count == 3
     assert [call.args[0] for call in clock.sleep.call_args_list] == [1.0, 2.0]
-    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["a", "b"]
+    assert users.list_missing_age_ids(cutoff=CUTOFF) == ["1", "2"]
     assert '"api_requests": 3' in caplog.text
     assert '"api_retry_attempts": 2' in caplog.text
     assert '"failed_batches": 1' in caplog.text
@@ -293,9 +418,9 @@ def test_retry_exhaustion_fails_batch_and_reports_attempts(database, monkeypatch
 
 @pytest.mark.parametrize(("header", "expected"), [("7", 7), ("300", 30), ("invalid", 1)])
 def test_rate_limit_retry_after_is_bounded(database, monkeypatch, clock, header, expected):
-    seed("a")
+    seed("1")
     error = HTTPError("https://users.example", 429, "slow down", {"Retry-After": header}, None)
-    request = Mock(side_effect=[error, BytesIO(b'{"users":[]}')])
+    request = Mock(side_effect=[error, BytesIO(b"[]")])
     monkeypatch.setattr(backfill, "urlopen", request)
     stats = backfill.run_backfill(**APPLY)
     clock.sleep.assert_called_once_with(expected)
@@ -310,7 +435,7 @@ def test_retry_after_accepts_http_date():
 
 @pytest.mark.parametrize("status", [301, 400, 401, 403, 404, 501])
 def test_permanent_http_errors_are_not_retried(database, monkeypatch, clock, status):
-    seed("a")
+    seed("1")
     request = Mock(side_effect=HTTPError("https://users.example", status, "error", {}, None))
     monkeypatch.setattr(backfill, "urlopen", request)
     with pytest.raises(HTTPError):
@@ -320,7 +445,7 @@ def test_permanent_http_errors_are_not_retried(database, monkeypatch, clock, sta
 
 
 def test_retry_and_next_page_share_request_pacing(database, monkeypatch, clock, caplog):
-    seed("a", "b")
+    seed("1", "2")
     starts = []
 
     def request(*args, **kwargs):
@@ -328,7 +453,7 @@ def test_retry_and_next_page_share_request_pacing(database, monkeypatch, clock, 
         clock.sleep(0.25)  # Simulated request latency.
         if len(starts) == 1:
             raise TimeoutError()
-        return BytesIO(b'{"users":[]}')
+        return BytesIO(b"[]")
 
     monkeypatch.setattr(backfill, "urlopen", request)
     with caplog.at_level("INFO"):
@@ -341,32 +466,35 @@ def test_retry_and_next_page_share_request_pacing(database, monkeypatch, clock, 
 
 
 def test_verify_api_cli_reports_counts_and_does_not_write(database, monkeypatch, caplog):
-    seed("private-id-1", "private-id-2", "private-id-3")
+    seed("4242001", "4242002", "4242003")
     request = mock_response(monkeypatch, [
-        {"user_id": "private-id-1", "age": 9876543, "name": "private-name"},
-        {"user_id": "private-id-2", "age": True},
+        {"user_id": 4242001, "age": 9876543, "occupation": "private-occupation"},
+        {"user_id": 4242002, "age": True},
     ])
     monkeypatch.setenv("USER_BULK_LOOKUP_URL_TEMPLATE", URL_TEMPLATE)
     monkeypatch.setenv("USER_API_BEARER_TOKEN", "private-token")
-    monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api", "--limit", "2"])
+    monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api", "--limit", "2",
+                                     "--max-user-id", "9999999"])
     write = Mock()
     monkeypatch.setattr(users, "fill_missing_ages", write)
     with caplog.at_level("INFO"):
         assert backfill.main() == 0
     write.assert_not_called()
     request.assert_called_once()
-    assert "envelope=users_array matched_records=2" in caplog.text
+    assert "envelope=array matched_records=2" in caplog.text
     assert '"ages_retrieved": 1' in caplog.text
     assert '"invalid_ages": 1' in caplog.text
     assert '"average_api_latency_seconds":' in caplog.text
     assert "private-" not in caplog.text and "9876543" not in caplog.text
+    assert "4242" not in caplog.text
 
 
 def test_verify_api_malformed_response_diagnostics_are_sanitized(database, monkeypatch, caplog):
-    seed("private-id")
-    request = mock_response(monkeypatch, [{"user_id": "private-unexpected", "age": 8134672}])
+    seed("4242001")
+    request = mock_response(monkeypatch, [{"user_id": 4242999, "age": 8134672}])
     monkeypatch.setenv("USER_BULK_LOOKUP_URL_TEMPLATE", URL_TEMPLATE)
-    monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api"])
+    monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api",
+                                     "--max-user-id", "9999999"])
     write = Mock()
     monkeypatch.setattr(users, "fill_missing_ages", write)
     with caplog.at_level("INFO"):
@@ -374,26 +502,27 @@ def test_verify_api_malformed_response_diagnostics_are_sanitized(database, monke
     request.assert_called_once()
     write.assert_not_called()
     assert "response identity was not requested" in caplog.text
-    assert "private-" not in caplog.text and "8134672" not in caplog.text
+    assert "4242" not in caplog.text and "8134672" not in caplog.text
 
 
 def test_verify_api_enforces_candidate_cap(database, monkeypatch):
-    seed(*(f"user-{n:02d}" for n in range(21)))
+    seed(*(str(n) for n in range(10, 31)))
     request = mock_response(monkeypatch, [])
-    stats = backfill.run_backfill(verify_api=True, url_template=URL_TEMPLATE)
+    stats = backfill.run_backfill(verify_api=True, url_template=URL_TEMPLATE, max_user_id=1000)
     assert stats.candidates_processed == 20
     request.assert_called_once()
     with pytest.raises(ValueError, match="cannot exceed 20"):
-        backfill.run_backfill(verify_api=True, limit=21, url_template=URL_TEMPLATE)
+        backfill.run_backfill(verify_api=True, limit=21, url_template=URL_TEMPLATE,
+                              max_user_id=1000)
     request.assert_called_once()
 
 
-def test_age_validation_rejects_float_and_preserves_exact_identity(monkeypatch):
+def test_age_validation_rejects_float_and_accepts_decimal_string(monkeypatch):
     mock_response(monkeypatch, [
-        {"user_id": " ", "age": "001"},
-        {"user_id": "b", "age": 20.0},
-        {"user_id": "c", "age": "20.0"},
+        {"user_id": 1, "age": "001"},
+        {"user_id": 2, "age": 20.0},
+        {"user_id": 3, "age": "20.0"},
     ])
-    result = backfill.fetch_bulk_ages([" ", "b", "c"], url_template=URL_TEMPLATE)
-    assert result.ages == {" ": 1}
+    result = backfill.fetch_bulk_ages(["1", "2", "3"], url_template=URL_TEMPLATE)
+    assert result.ages == {"1": 1}
     assert result.invalid_ages == 2

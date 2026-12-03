@@ -1,14 +1,21 @@
 """Fill historical NULL user ages from the course bulk User API.
 
-The repository documents only single-user lookups. Apply mode requires operator
-confirmation of the bulk contract. The adapter assumes a GET with comma-separated,
-individually URL-encoded IDs in one template slot and JSON shaped as
-{"users": [{"user_id": "<exact requested string>", "age": 25}]}.
-Omitted requested IDs count as missing users. Absent and null ages count as
-missing ages. Verify these semantics along with the URL and identity format.
-Verification samples at most 20 candidates and never writes. By default, requests
-are sequential and unpaced, with two retries on transient failures. Retry waits
-are capped at 30 seconds, including Retry-After. These are local settings.
+Contract verified against the course API on 2026-12-02: GET /user/1,2,3 returns
+a JSON array of user objects with integer user_id and age fields. If any
+requested ID is unknown, the whole request fails with HTTP 400
+{"message": "user not found"}. The API knew IDs 1..992619 with no gaps.
+
+Before lookups, the job finds the API's largest ID by binary search over
+single-ID requests (about 31, paced like any other request), unless
+--max-user-id overrides it. The search assumes API IDs run 1..N without gaps.
+Only canonical numeric IDs (no sign, no leading zero) up to that maximum are
+looked up; other users table IDs are junk stubs and are skipped without a
+request. A page that fails with "user not found" is split in halves until the
+unknown IDs are isolated and counted as missing users. Absent, null and invalid
+ages leave the database NULL. Verification samples at most 20 candidates and
+never writes. By default, requests are sequential and unpaced, with two retries
+on transient failures. Retry waits are capped at 30 seconds, including
+Retry-After.
 """
 
 import argparse
@@ -16,6 +23,7 @@ import errno
 import json
 import logging
 import os
+import re
 import socket
 import time
 from collections.abc import Sequence
@@ -38,6 +46,9 @@ MAX_API_RETRIES = 5
 MAX_RETRY_DELAY = 30.0
 MAX_VERIFY_CANDIDATES = 20
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+PROBE_CEILING = 2**31 - 1
+CANONICAL_USER_ID = re.compile(r"[1-9][0-9]*")
+NOT_FOUND_BODY = {"message": "user not found"}
 TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503, 504}
 TRANSIENT_ERRNOS = {
     errno.EAGAIN, errno.ECONNABORTED, errno.ECONNREFUSED, errno.ECONNRESET,
@@ -56,6 +67,10 @@ urlopen = build_opener(_RejectRedirects()).open
 
 class BulkResponseError(ValueError):
     """The response could not be safely matched to the requested users."""
+
+
+class BatchUserNotFoundError(LookupError):
+    """The API rejected the whole request because a requested ID is unknown."""
 
 
 @dataclass
@@ -80,6 +95,11 @@ class BackfillStats:
     missing_users: int = 0
     updates_skipped: int = 0
     failed_batches: int = 0
+    ids_skipped_noncanonical: int = 0
+    ids_skipped_out_of_range: int = 0
+    batches_split: int = 0
+    max_user_id: int | None = None
+    max_user_id_probed: bool = False
 
 
 def _template_slot(template: str) -> str:
@@ -115,13 +135,15 @@ def _parse_age(value: object) -> int | None:
 
 
 def _map_bulk_response(payload: object, requested: set[str]) -> BulkAges:
-    if not isinstance(payload, dict):
-        raise BulkResponseError("expected a JSON object envelope")
-    if payload.keys() != {"users"}:
-        raise BulkResponseError("expected only the users field in the envelope")
-    records = payload["users"]
-    if not isinstance(records, list):
-        raise BulkResponseError("users field must be an array")
+    if isinstance(payload, dict) and len(requested) == 1:
+        # A single-ID request may return one object, possibly wrapped as
+        # {"user": {...}}, as the serving lookup in src/service/user_lookup.py expects.
+        if payload.keys() == {"user"} and isinstance(payload["user"], dict):
+            payload = payload["user"]
+        payload = [payload]
+    if not isinstance(payload, list):
+        raise BulkResponseError("expected a JSON array of users")
+    records = payload
     if len(records) > len(requested):
         raise BulkResponseError("users array contains more records than requested")
 
@@ -131,9 +153,10 @@ def _map_bulk_response(payload: object, requested: set[str]) -> BulkAges:
     for record in records:
         if not isinstance(record, dict):
             raise BulkResponseError("invalid user record")
-        user_id = record.get("user_id")
-        if not isinstance(user_id, str):
-            raise BulkResponseError("response identity is missing or is not a string")
+        raw_id = record.get("user_id")
+        if type(raw_id) is not int:
+            raise BulkResponseError("response identity is missing or is not an integer")
+        user_id = str(raw_id)
         if user_id not in requested:
             raise BulkResponseError("response identity was not requested")
         if user_id in seen:
@@ -156,8 +179,9 @@ def fetch_bulk_ages(
     """Fetch ages using the isolated bulk request and response contract."""
     if isinstance(user_ids, str) or not 1 <= len(user_ids) <= users.MAX_AGE_BATCH_SIZE:
         raise ValueError("bulk lookup requires between 1 and 200 IDs")
-    if any(not isinstance(user_id, str) or not user_id for user_id in user_ids):
-        raise ValueError("bulk lookup requires nonempty string IDs")
+    if any(not isinstance(user_id, str) or not CANONICAL_USER_ID.fullmatch(user_id)
+           for user_id in user_ids):
+        raise ValueError("bulk lookup requires canonical numeric string IDs")
     requested = set(user_ids)
     if len(requested) != len(user_ids):
         raise ValueError("bulk lookup requires distinct IDs")
@@ -174,7 +198,13 @@ def fetch_bulk_ages(
         with urlopen(request, timeout=timeout) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
-        error.close()
+        try:
+            if error.code == 400 and json.loads(error.read(4096)) == NOT_FOUND_BODY:
+                raise BatchUserNotFoundError from None
+        except (ValueError, OSError):
+            pass
+        finally:
+            error.close()
         raise
     if len(body) > MAX_RESPONSE_BYTES:
         raise BulkResponseError("bulk response exceeds the size limit")
@@ -245,6 +275,46 @@ class _BulkLookup:
                 stats.api_request_seconds += time.monotonic() - self.last_start
             time.sleep(delay)
 
+    def exists(self, user_id: int, stats: BackfillStats) -> bool:
+        try:
+            self.fetch([str(user_id)], stats)
+        except BatchUserNotFoundError:
+            return False
+        return True
+
+    def probe_max_id(self, stats: BackfillStats) -> int:
+        """Binary-search the largest known ID, assuming IDs run 1..N without gaps."""
+        if not self.exists(1, stats):
+            raise BulkResponseError("max ID probe: the API does not know user 1")
+        if self.exists(PROBE_CEILING, stats):
+            return PROBE_CEILING
+        low, high = 1, PROBE_CEILING  # low is known, high is unknown.
+        while high - low > 1:
+            middle = (low + high) // 2
+            if self.exists(middle, stats):
+                low = middle
+            else:
+                high = middle
+        return low
+
+    def fetch_split(self, page: list[str], stats: BackfillStats) -> BulkAges:
+        """Fetch a page, halving it on "user not found" to isolate unknown IDs."""
+        try:
+            return self.fetch(page, stats)
+        except BatchUserNotFoundError:
+            if len(page) == 1:
+                return BulkAges({}, 0, 1)
+        stats.batches_split += 1
+        middle = len(page) // 2
+        left = self.fetch_split(page[:middle], stats)
+        right = self.fetch_split(page[middle:], stats)
+        return BulkAges(
+            {**left.ages, **right.ages},
+            left.missing_or_invalid_ages + right.missing_or_invalid_ages,
+            left.missing_users + right.missing_users,
+            left.invalid_ages + right.invalid_ages,
+        )
+
 
 def _report(stats: BackfillStats, started: float) -> str:
     elapsed = time.monotonic() - started
@@ -272,6 +342,7 @@ def run_backfill(
     url_template: str | None = None, bearer_token: str | None = None,
     confirm_api_contract: bool = False, verify_api: bool = False,
     api_retries: int = DEFAULT_API_RETRIES, max_requests_per_second: float | None = None,
+    max_user_id: int | None = None,
 ) -> BackfillStats:
     """Scan historical candidates and fill ages when explicitly authorized."""
     if type(batch_size) is not int or not 1 <= batch_size <= users.MAX_AGE_BATCH_SIZE:
@@ -283,6 +354,8 @@ def run_backfill(
     _validate_request_controls(api_retries, max_requests_per_second)
     if apply and (verify_api or not confirm_api_contract):
         raise ValueError("apply requires contract confirmation and a separate run from verification")
+    if max_user_id is not None and (type(max_user_id) is not int or max_user_id < 1):
+        raise ValueError("max user ID must be a positive integer")
     lookup = None
     if apply or verify_api:
         if not url_template:
@@ -304,7 +377,14 @@ def run_backfill(
     after = None
     stats = BackfillStats()
     stage = "candidate_read"
+    stats.max_user_id = max_user_id
     try:
+        if lookup is not None and max_user_id is None:
+            stage = "max_id_probe"
+            max_user_id = lookup.probe_max_id(stats)
+            stats.max_user_id, stats.max_user_id_probed = max_user_id, True
+            logger.info("user_age_max_id_probe max_user_id=%d api_requests=%d",
+                        max_user_id, stats.api_requests)
         while limit is None or stats.candidates_scanned < limit:
             stage = "candidate_read"
             size = batch_size if limit is None else min(batch_size, limit - stats.candidates_scanned)
@@ -313,16 +393,24 @@ def run_backfill(
                 break
 
             stats.candidates_scanned += len(page)
-            if lookup is not None:
+            eligible = []
+            for user_id in page:
+                if not CANONICAL_USER_ID.fullmatch(user_id):
+                    stats.ids_skipped_noncanonical += 1
+                elif max_user_id is not None and int(user_id) > max_user_id:
+                    stats.ids_skipped_out_of_range += 1
+                else:
+                    eligible.append(user_id)
+            if lookup is not None and eligible:
                 stage = "api_lookup"
-                result = lookup.fetch(page, stats)
+                result = lookup.fetch_split(eligible, stats)
                 stats.ages_retrieved += len(result.ages)
                 stats.missing_or_invalid_ages += result.missing_or_invalid_ages
                 stats.invalid_ages += result.invalid_ages
                 stats.missing_users += result.missing_users
                 if verify_api:
-                    logger.info("user_age_api_sample envelope=users_array matched_records=%d",
-                                len(page) - result.missing_users)
+                    logger.info("user_age_api_sample envelope=array matched_records=%d",
+                                len(eligible) - result.missing_users)
 
                 if apply:
                     stage = "database_write"
@@ -362,6 +450,8 @@ def main() -> int:
                         help="Transient retries per batch (default 2, maximum 5).")
     parser.add_argument("--max-requests-per-second", type=float,
                         help="Maximum request starts per second, including retries (default unpaced).")
+    parser.add_argument("--max-user-id", type=int,
+                        help="Override the API's largest ID instead of probing it at startup.")
     parser.add_argument("--confirm-api-contract", action="store_true",
                         help="Confirm the URL and response contract documented by this command.")
     args = parser.parse_args()
@@ -384,6 +474,8 @@ def main() -> int:
     template = os.getenv("USER_BULK_LOOKUP_URL_TEMPLATE") or os.getenv("USER_LOOKUP_URL_TEMPLATE")
     if args.apply and not args.confirm_api_contract:
         parser.error("--apply requires --confirm-api-contract")
+    if args.max_user_id is not None and args.max_user_id < 1:
+        parser.error("--max-user-id must be positive")
     if args.apply or args.verify_api:
         if not template:
             parser.error("set USER_BULK_LOOKUP_URL_TEMPLATE or USER_LOOKUP_URL_TEMPLATE")
@@ -399,7 +491,8 @@ def main() -> int:
                      bearer_token=os.getenv("USER_API_BEARER_TOKEN"),
                      confirm_api_contract=args.confirm_api_contract, verify_api=args.verify_api,
                      api_retries=args.api_retries,
-                     max_requests_per_second=args.max_requests_per_second)
+                     max_requests_per_second=args.max_requests_per_second,
+                     max_user_id=args.max_user_id)
     except KeyboardInterrupt:
         return 130
     except Exception:
