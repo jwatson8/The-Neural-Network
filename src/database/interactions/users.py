@@ -1,8 +1,9 @@
 """User table interactions."""
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 
+from sqlalchemy import case, update as sql_update
 from sqlmodel import Session, select
 
 from src.database.interactions._shared import (
@@ -25,7 +26,11 @@ from src.database.schemas import UserCreate, UserUpdate
 __all__ = [
     "create", "get", "update", "list_records", "create_missing_many",
     "get_existing_ids",
+    "list_missing_age_ids", "fill_missing_ages",
 ]
+
+MAX_AGE_BATCH_SIZE = 200
+MAX_STORED_AGE = 2**31 - 1  # PostgreSQL INTEGER limit.
 
 
 ### ----------- Helper Functions -----------
@@ -151,3 +156,43 @@ def get_existing_ids(user_ids: Iterable[str]) -> set[str]:
     if not normalized:
         return set()
     return run(lambda session: _get_existing_ids(session, normalized))
+
+
+def list_missing_age_ids(
+    *, cutoff: datetime, after: str | None = None, limit: int = MAX_AGE_BATCH_SIZE
+) -> list[str]:
+    """Read one ID-ordered page of users first seen by cutoff with no age."""
+    if cutoff.utcoffset() is None:
+        raise ValueError("cutoff must include a timezone")
+    if type(limit) is not int or not 1 <= limit <= MAX_AGE_BATCH_SIZE:
+        raise ValueError("limit must be between 1 and 200")
+    statement = select(User.user_id).where(
+        User.age.is_(None), User.first_seen <= cutoff.astimezone(UTC)
+    )
+    if after is not None:
+        statement = statement.where(User.user_id > after)
+    statement = statement.order_by(User.user_id).limit(limit)
+    return run(lambda session: list(session.exec(statement).all()))
+
+
+def fill_missing_ages(ages: Mapping[str, int]) -> int:
+    """Fill at most 200 existing NULL ages and return the committed row count."""
+    if len(ages) > MAX_AGE_BATCH_SIZE:
+        raise ValueError("at most 200 ages can be written per batch")
+    if not ages:
+        return 0
+    if any(
+        not isinstance(user_id, str) or not 1 <= len(user_id) <= 255
+        or type(age) is not int or not 0 <= age <= MAX_STORED_AGE
+        for user_id, age in ages.items()
+    ):
+        raise ValueError("expected string IDs and nonnegative PostgreSQL integers")
+
+    table = User.__table__
+    statement = (
+        sql_update(table)
+        .where(table.c.user_id.in_(list(ages)), table.c.age.is_(None))
+        .values(age=case(dict(ages), value=table.c.user_id))
+        .returning(table.c.user_id)
+    )
+    return run(lambda session: len(session.execute(statement).all()))
