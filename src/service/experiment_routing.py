@@ -17,6 +17,7 @@ class ServingRequest:
     exclude_movie_ids: frozenset[str]
     k: int = 20
     has_history: bool = False
+    is_new_user: bool = False
 
 
 @dataclass(frozen=True)

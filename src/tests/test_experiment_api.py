@@ -43,6 +43,7 @@ class ExperimentApiTests(unittest.TestCase):
         self.addCleanup(engine_patch.stop)
         self.store = ProfileStore()
         self.model = make_model()
+        users.create_missing_many([{'user_id': user_id} for user_id in ('warm', 'other', 'outside')])
         movies.create_missing_many([{'movie_id': movie['movie_id'], 'title': movie['movie_id']}
                                     for movie in self.model['movies']])
         self.now = datetime.now(UTC)
@@ -302,7 +303,6 @@ class ExperimentApiTests(unittest.TestCase):
 
     def test_control_keeps_svd_history_and_profile_routes(self):
         self.model['seen']['warm'] = set(range(10))
-        users.create(user_id='warm')
         stream_events.create_many([dict(user_id='warm', event_type='watch', movie_id=f'movie-{index}',
                                         event_time=self.now) for index in range(10)])
         response = self.app(self.experiment()).test_client().get('/recommend/warm')
@@ -377,7 +377,6 @@ class ExperimentApiTests(unittest.TestCase):
         self.assertEqual(recommendation_serves.list_records(), [])
 
     def test_live_history_exclusions_are_passed_to_treatment_and_enforced(self):
-        users.create(user_id='warm')
         stream_events.create(user_id='warm', event_type='watch', event_time=self.now, movie_id='movie-1')
         provider = Mock(return_value=self.treatment_result())
         response = self.app(self.experiment(treatment_allocation='1'), provider=provider).test_client().get('/recommend/warm')

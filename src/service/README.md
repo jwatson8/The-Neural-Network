@@ -21,6 +21,18 @@ watching then rating the same movie count as one movie; account creation does no
 count. The request also reads `user_movie_history` to exclude movies seen since the
 model was trained. New history does not update SVD factors: users below the trained
 threshold use a saved profile or popularity fallback until retraining and promotion.
+SVD eligibility comes from the trained bundle even if the live history table has no
+rows for the user. A user first created by the recommendation endpoint is queued
+atomically for profile generation and receives popularity on that request; existing
+users without a profile receive popularity without a new job. Experiment assignment
+is deferred on that first request.
+
+**Draft limitation:** no serving route currently filters by age. The catalog has no
+movie certification data, and new users are still inserted without their details;
+the profile worker still retrieves those details externally. Do not deploy this
+routing change as an age-safety fix until certified movie ratings are integrated,
+all serving and treatment routes filter by age, and user lookup is moved ahead of
+profile generation.
 
 `GET /database/summary` is public and returns row counts for each application table.
 `GET /database/cold-start-jobs?status=pending&offset=0&limit=50` returns paginated

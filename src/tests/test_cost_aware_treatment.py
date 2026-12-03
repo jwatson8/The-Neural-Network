@@ -65,6 +65,7 @@ class CostAwareServingTests(unittest.TestCase):
         stream_events.create_many([dict(user_id=user, event_type='watch', movie_id=f'movie-{i}', event_time=datetime.now(UTC)) for i in range(10)])
 
     def serve(self, user, app=None):
+        users.create_missing_many([{'user_id': user}])
         response = (app or self.app()).test_client().get('/recommend/' + user)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, 'text/plain')
@@ -105,10 +106,12 @@ class CostAwareServingTests(unittest.TestCase):
             self.assertAlmostEqual(item.score, expected)
         self.assertEqual(len(ids), 20)
 
-    def test_popularity_uses_actual_bundle_scores_and_queues_missing_profile(self):
-        _, record = self.serve('new-user')
-        self.assertEqual(record.model_route, 'cost_aware:popularity_fallback')
-        self.assertIsNotNone(record.experiment_assignment_id)
+    def test_new_user_uses_popularity_before_experiment_and_queues_profile(self):
+        response = self.app().test_client().get('/recommend/new-user')
+        self.assertEqual(response.status_code, 200)
+        record = recommendation_serves.search(user_id='new-user').records[0]
+        self.assertEqual(record.model_route, 'popularity_fallback')
+        self.assertIsNone(record.experiment_assignment_id)
         self.assertEqual(self.store.claim_next()['user_id'], 'new-user')
         pool = LoadedModelCandidates(self.model, self.store)(ServingRequest('other', frozenset()), 100)
         self.assertEqual(len(pool.candidates), 60)

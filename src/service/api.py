@@ -18,7 +18,6 @@ from src.database.interactions import (
     database_summary,
     recommendation_serves,
     user_movie_history,
-    users,
 )
 from src.data_quality.boundary import (
     validate_recommendation_request,
@@ -219,15 +218,15 @@ def create_app(
         if default is None or app.extensions.get('recommendation_model', True) is None:
             return jsonify(error='Service Unavailable', message='Model unavailable'), 503
 
-        users.create_missing_many([{'user_id': user_id}])
+        is_new_user = cold_start_jobs.create_user_and_enqueue(user_id)
 
         history_rows = user_movie_history.get_user_history(user_id)
         excluded_movie_ids = {str(row.movie_id) for row in history_rows}
         context = ServingRequest(user_id=user_id, exclude_movie_ids=frozenset(excluded_movie_ids),
-                                 has_history=bool(history_rows))
+                                 has_history=bool(history_rows), is_new_user=is_new_user)
         decision = None
-        experiment_reason = 'disabled'
-        if enabled and app.config['EXPERIMENTS_ENABLED'] is True:
+        experiment_reason = 'new_user' if is_new_user else 'disabled'
+        if enabled and app.config['EXPERIMENTS_ENABLED'] is True and not is_new_user:
             try:
                 eligible = eligibility(context)
                 if not isinstance(eligible, bool):
@@ -242,7 +241,12 @@ def create_app(
 
         def serve_control(handle):
             loaded_model = handle.bundle
-            if history_rows and uses_svd(loaded_model, user_id):
+            if is_new_user:
+                movie_ids, route = recommend(
+                    loaded_model, user_id, k=20,
+                    exclude_movie_ids=excluded_movie_ids, allow_svd=False,
+                )
+            elif uses_svd(loaded_model, user_id):
                 movie_ids, route = recommend(
                     loaded_model, user_id, k=20,
                     exclude_movie_ids=excluded_movie_ids,
@@ -263,10 +267,6 @@ def create_app(
                         exclude_movie_ids=excluded_movie_ids,
                         allow_svd=False,
                     )
-                    try:
-                        store.enqueue(user_id)
-                    except (SQLAlchemyError, RuntimeError) as error:
-                        logger.warning('profile_job_enqueue_failed user_id=%s error_type=%s', user_id, type(error).__name__)
                 else:
                     movie_ids, route = result
 

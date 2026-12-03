@@ -13,11 +13,13 @@ from src.database.interactions._shared import (
     run,
     schema_values,
 )
+from src.database.interactions import users
 from src.database.models import ColdStartJob, utc_now
-from src.database.schemas import ColdStartJobCreate
+from src.database.schemas import ColdStartJobCreate, UserCreate
 
 __all__ = [
     "enqueue", "enqueue_many", "get", "list_records", "claim", "retry", "complete",
+    "create_user_and_enqueue",
 ]
 
 ### ----------- Helper Functions -----------
@@ -134,6 +136,21 @@ def _complete(session: Session, user_id: str) -> bool:
 
 
 ### ----------- Individual Functions -----------
+
+
+def create_user_and_enqueue(user_id: str) -> bool:
+    """Atomically create an absent user and enqueue its initial profile job."""
+    user = UserCreate(user_id=user_id)
+    job = ColdStartJobCreate(user_id=user_id)
+
+    def operation(session):
+        skipped = users._create_missing_many(session, [user])
+        if skipped:
+            return False
+        _enqueue(session, job)
+        return True
+
+    return run(operation)
 
 
 def enqueue(

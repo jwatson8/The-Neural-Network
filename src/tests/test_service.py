@@ -157,15 +157,16 @@ class ServiceTests(unittest.TestCase):
         self.assertGreaterEqual(audit['serve_duration_ms'], 0)
         self.assertLessEqual(len(audit['recommendations']), 20)
 
-    def test_trained_factors_without_database_history_use_popularity(self):
+    def test_existing_user_with_trained_factors_uses_svd_without_database_history(self):
         self.app.extensions['recommendation_model']['seen']['warm'] = set(range(10))
+        users.create(user_id='warm')
 
         response = self.client.get('/recommend/warm')
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             self.create_recommendation_serve.call_args.kwargs['model_route'],
-            'popularity_fallback',
+            'collaborative_svd',
         )
 
     def test_svd_requires_current_history_and_ten_trained_movies(self):
@@ -291,7 +292,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.get_data(as_text=True).split(',')), 20)
 
-    def test_raw_description_does_not_skip_llm_queue(self):
+    def test_existing_user_without_profile_uses_popularity_without_new_job(self):
         users.create(user_id='cold-user', self_description_likes='unique-tag')
         movies.create_missing_many([
             {'movie_id': 'action-db', 'title': 'Unique pick', 'genres': 'unique-tag', 'popularity': 1},
@@ -302,7 +303,23 @@ class ServiceTests(unittest.TestCase):
         ids = response.get_data(as_text=True).split(',')
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('action-db', ids)
-        self.assertEqual(self.store.claim_next()['user_id'], 'cold-user')
+        self.assertIsNone(self.store.claim_next())
+
+    def test_new_user_uses_popularity_even_if_present_in_model(self):
+        self.app.extensions['recommendation_model']['seen']['warm'] = set(range(10))
+        response = self.client.get('/recommend/warm')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.create_recommendation_serve.call_args.kwargs['model_route'],
+                         'popularity_fallback')
+        self.assertEqual(self.store.claim_next()['user_id'], 'warm')
+
+    def test_new_user_and_job_creation_rolls_back_together(self):
+        with patch('src.database.interactions.cold_start_jobs._enqueue',
+                   side_effect=SQLAlchemyError('unavailable')):
+            response = self.client.get('/recommend/new-user')
+        self.assertEqual(response.status_code, 503)
+        self.assertIsNone(users.get('new-user'))
+        self.assertIsNone(cold_start_jobs.get('new-user'))
 
     def test_saved_profile_personalizes_user_without_database_account(self):
         movies.create(movie_id='profile-db', title='Profile pick', genres='unique-tag', popularity=1)
