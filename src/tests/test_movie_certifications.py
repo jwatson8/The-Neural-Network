@@ -1,5 +1,5 @@
 """Content-certification enrichment is bounded, conservative, and replay-safe."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 import io
 import json
@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import update
 from sqlmodel import Session, SQLModel, create_engine
 
-from src.catalog.backfill import backfill_pass, status
+from src.catalog.backfill import backfill_pass, main, status
 from src.catalog.certifications import MovieAPI, LookupFailure, extract_us_certification, lookup_template
 from src.database.interactions import movies
 from src.database.models import Movie
@@ -128,9 +128,8 @@ def test_backfill_is_paged_fill_only_and_preserves_unrelated_metadata(engine):
     assert status(engine) == dict(total_movies=4, known=3, unknown=1,
                                  by_us_certification={'G': 1, 'R': 2})
     api.reset_mock()
-    assert backfill_pass(engine, api, now=NOW + timedelta(hours=1))['requested'] == 0
-    api.fetch.assert_not_called()
-    assert backfill_pass(engine, api, now=NOW + timedelta(hours=25))['requested'] == 1
+    assert backfill_pass(engine, api, now=NOW)['requested'] == 1
+    api.fetch.assert_called_once_with(['c'])  # An explicit rerun retries only the remaining unknown.
 
 
 def test_failed_lookups_are_not_cached_and_later_batches_continue(engine):
@@ -193,6 +192,41 @@ def test_input_schemas_reject_fake_certificates_and_naive_evidence_times():
             schema(**fields, us_certification='NR')
         with pytest.raises(ValidationError):
             schema(**fields, certification_checked_at=datetime(2026, 12, 2))
+
+
+def test_default_command_runs_once_prints_results_and_exits(engine, monkeypatch, capsys):
+    api = Mock()
+    api.fetch.side_effect = lambda ids: {i: payload(i, 'G') for i in ids}
+    monkeypatch.setattr('sys.argv', ['backfill'])
+    with patch('src.catalog.backfill.get_engine', return_value=engine), \
+         patch('src.catalog.backfill.lookup_template', return_value='http://course.test/movie/{movie_ids}'), \
+         patch('src.catalog.backfill.MovieAPI', return_value=api):
+        with pytest.raises(SystemExit) as result:
+            main()
+    assert result.value.code == 0
+    api.fetch.assert_called_once_with(['a', 'b', 'c'])
+    assert json.loads(capsys.readouterr().out)['backfill']['certified'] == 3
+
+
+def test_default_command_keeps_partial_progress_and_exits_nonzero_on_failure(engine, monkeypatch, capsys):
+    api = Mock()
+    api.fetch.side_effect = [LookupFailure(500), {'b': payload('b', 'G')}, {'c': payload('c', 'G')}]
+    monkeypatch.setattr('sys.argv', ['backfill', '--batch-size', '1'])
+    with patch('src.catalog.backfill.get_engine', return_value=engine), \
+         patch('src.catalog.backfill.lookup_template', return_value='http://course.test/movie/{movie_ids}'), \
+         patch('src.catalog.backfill.MovieAPI', return_value=api):
+        with pytest.raises(SystemExit) as result:
+            main()
+    assert result.value.code == 1
+    assert json.loads(capsys.readouterr().out)['backfill']['certified'] == 2
+
+
+def test_status_command_does_not_call_the_movie_api(engine, monkeypatch, capsys):
+    monkeypatch.setattr('sys.argv', ['backfill', '--status'])
+    with patch('src.catalog.backfill.get_engine', return_value=engine), \
+         patch('src.catalog.backfill.MovieAPI', side_effect=AssertionError('Status called external API')):
+        main()
+    assert json.loads(capsys.readouterr().out)['unknown'] == 3
 
 
 @pytest.mark.parametrize('batch, limit', [(0, None), (201, None), (10, 0)])

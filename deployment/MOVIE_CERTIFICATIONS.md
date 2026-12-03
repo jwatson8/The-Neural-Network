@@ -31,7 +31,7 @@ an explicit unknown US label alongside a low rating also stays unknown. A known
 | `movies` field | Meaning |
 | --- | --- |
 | `us_certification` | Nullable string: `G`, `PG`, `PG-13`, `R`, or `NC-17`. `NULL` means unknown, **not suitable for all ages**. |
-| `certification_source` | Nullable string. This worker writes `course_api`; schemas also support `csv` and `manual`. |
+| `certification_source` | Nullable string. This command writes `course_api`; schemas also support `csv` and `manual`. |
 | `certification_checked_at` | Nullable UTC timestamp of a completed lookup/import. A checked movie can still have an unknown certification. Transport, JSON and identity failures do not update it; an explicit movie-not-found response records an unknown result. |
 
 The read helper `src.database.interactions.movies.get_us_certifications(ids)`
@@ -46,7 +46,7 @@ complete age-by-age suitability policy. Apply the policy to SVD, LLM content,
 popularity fallback, and experiment routes before final output. Filling these
 fields alone does not prevent restricted recommendations.
 
-## Migration and background operation
+## Migration and one-time operation
 
 `src/database/migrations/add_movie_certifications.sql` adds the three nullable
 columns and a certification constraint. It is wired into
@@ -56,18 +56,23 @@ It preserves movie IDs, titles, prices, interaction history, and model artifacts
 It can run repeatedly; a five-second lock timeout fails rather than waiting
 indefinitely on a busy table. Do **not** rerun the expensive CSV event roll-up.
 
-The live Compose profile starts `movie-certification-worker`. It runs separately
-from the API and Kafka consumer, with a one-connection database pool, 0.25 CPU
-limit and 256 MB memory limit. Reads/writes are small batches; no database
-transaction is kept open during HTTP requests. Only missing certifications are
-filled, so a known/manual value cannot be downgraded by a concurrent backfill.
-The worker does not insert movies or replace their other metadata.
+`movie-certification-backfill` is a manual Compose tool, with `profiles: [tools]`
+and `restart: "no"`. Normal deployments do not start it. The command makes one
+pass through missing certifications, prints counts, and exits. `docker compose
+run --rm` removes its temporary container; the results stay in PostgreSQL.
+There is no schedule or periodic background service.
 
-After a pass, it waits five minutes and scans for newly added catalog rows.
-Successful lookups with no US certificate are retried after 24 hours. Failed
-lookups remain retryable; other batches can still progress. HTTP 429 stops the
-pass until the next poll. Logs expose counts and error types, not credentials or
-raw responses. Known values are fill-only, not periodically overwritten.
+The tool runs separately from the API and Kafka consumer, with a one-connection
+database pool, 0.25 CPU limit and 256 MB memory limit. Reads/writes are small
+batches; no database transaction is kept open during HTTP requests. Only missing
+certifications are filled, so a known/manual value cannot be downgraded by a
+concurrent backfill. It does not insert movies or replace other metadata.
+
+Successful lookups with no US certificate remain unknown. An explicit rerun
+retries those unknowns and any failed lookups, while skipping known ratings.
+HTTP 429 stops the pass with a nonzero exit code; rerun after the rate limit
+clears. Successful batches remain saved. Logs expose counts and error types,
+not credentials or raw responses. No automatic retries happen after exit.
 
 No new API key is required. By default, the Movie API uses the scheme/host/port
 from `USER_LOOKUP_URL_TEMPLATE` with the verified `/movie/{movie_ids}` path and
@@ -78,23 +83,35 @@ MOVIE_LOOKUP_URL_TEMPLATE=
 MOVIE_API_BEARER_TOKEN=
 MOVIE_CERTIFICATION_BATCH_SIZE=100
 MOVIE_API_REQUEST_INTERVAL_SECONDS=1
-MOVIE_CERTIFICATION_POLL_SECONDS=300
 ```
 
 ## Deploy and verify on the VM
 
-Merge the PR, then run **CI and deployment** on `main` with **Deploy** and
-**live services** enabled. That runs the migration and starts the background
-backfill. The worker needs access to the same course API host verified above.
+Merge the PR, then deploy latest `main` with the existing **CI and deployment**
+workflow. This installs the code and runs the migration; it does not run the
+backfill. The command below uses the deployed image and the existing `.env`
+settings, including access to the same course API host verified above.
 
-After deployment:
+Run this on the VM to populate the catalog once:
 
 ```bash
 cd /home/the-neural-network
 export DEPLOY_TAG="$(cat state/deployed-commit.txt)"
-docker compose -p the-neural-network --profile live ps movie-certification-worker
-docker compose -p the-neural-network logs --tail=30 movie-certification-worker
-docker compose -p the-neural-network exec -T movie-certification-worker \
+docker compose -p the-neural-network --profile tools run --rm -T \
+  --interactive=false movie-certification-backfill
+```
+
+The tool's dependency runs `database-init` (and its migration dependency), not
+the CSV event roll-up. It exits with counts of requested, updated, certified,
+unknown and failed movies. Exit code 1 indicates failed lookups; successful
+updates remain saved, and the command is safe to rerun. Unknown movies may
+legitimately remain without a US certification.
+
+To check the saved results without calling the Movie API:
+
+```bash
+docker compose -p the-neural-network --profile tools run --rm -T \
+  --interactive=false movie-certification-backfill \
   python -m src.catalog.backfill --status
 docker compose -p the-neural-network exec -T api python - <<'PY'
 from src.database.interactions.movies import get_us_certifications
@@ -107,15 +124,12 @@ status counts to see real coverage; unknown movies can legitimately remain.
 If lookups fail, inspect error types and the API configuration rather than
 treating unknown records as safe.
 
-For a controlled one-pass test, stop only this worker first, then run a temporary
-instance with the deployed image and restore the background worker afterward:
+For a small trial before the full pass, add `--limit 10`:
 
 ```bash
-docker compose -p the-neural-network stop movie-certification-worker
-docker compose -p the-neural-network --profile live run --rm --no-deps -T \
-  --interactive=false movie-certification-worker \
-  python -m src.catalog.backfill --once --limit 10
-docker compose -p the-neural-network --profile live up -d movie-certification-worker
+docker compose -p the-neural-network --profile tools run --rm -T \
+  --interactive=false movie-certification-backfill \
+  python -m src.catalog.backfill --limit 10
 ```
 
 This is a real metadata update, capped at ten pending movies. An already-filled
@@ -125,8 +139,8 @@ successful records remain saved. The recommendation API continues running.
 ## Validation
 
 Unit tests cover country selection, conflicting/unrated metadata, ID matching,
-URL encoding, pagination, cooldowns, API errors, concurrent manual changes and
-fill-only persistence. Docker CI migrates a legacy PostgreSQL table twice,
+URL encoding, pagination, API errors, concurrent manual changes, one-time command
+exit behavior and fill-only persistence. Docker CI migrates a legacy PostgreSQL table twice,
 checks that title/license data survives and rejects invalid certifications, then
 runs the existing API and model-switch smoke checks. Production enrichment
 counts and recommendation-age enforcement must be verified after deployment.
