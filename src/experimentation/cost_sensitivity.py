@@ -305,7 +305,9 @@ def _build_cases(model, profiles, histories, selected, prices, *, seed, k):
     cases = []
     for user_id in selected:
         excluded = frozenset(histories.get(user_id, ()))
-        request = ServingRequest(user_id, excluded, k=k, has_history=bool(excluded))
+        request = ServingRequest(user_id, excluded, k=k, has_history=bool(excluded),
+                                 # Offline cost analysis; no age filter and no DB reads.
+                                 age_bracket='adult')
         pool = source(request, CostAwareConfig().candidate_limit(k))
         if request.has_history and pool.route == 'collaborative_svd':
             ids, control_route = recommend(model, user_id, k=k, exclude_movie_ids=excluded)

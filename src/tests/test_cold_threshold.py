@@ -17,6 +17,11 @@ from src.service.store import ProfileStore
 from src.tests.test_service import make_model
 
 
+def adult_lookup(user_id):
+    """User API stub: these tests cover routing, not the age filter."""
+    return {'age': 30}
+
+
 class ThresholdTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine(
@@ -58,7 +63,7 @@ class ThresholdTests(unittest.TestCase):
         self.store.save_profile('warm', 'action', '')
         self.model['seen']['warm'] = set(range(10, 19))
         self.record_history(range(10, 19))
-        client = create_app(model=self.model, profile_store=self.store).test_client()
+        client = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store).test_client()
         with patch('src.service.api.recommend', wraps=recommend) as svd:
             response = client.get('/recommend/warm')
             svd.assert_not_called()
@@ -75,7 +80,7 @@ class ThresholdTests(unittest.TestCase):
 
     def test_low_history_pending_or_empty_profile_uses_popularity(self):
         self.model['seen']['warm'] = set(range(9))
-        client = create_app(model=self.model, profile_store=self.store).test_client()
+        client = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store).test_client()
         self.assertEqual(client.get('/recommend/warm').text.split(',')[0], 'movie-21')
         self.assertEqual(self.store.claim_next()['user_id'], 'warm')
         self.store.save_profile('warm', '', '')

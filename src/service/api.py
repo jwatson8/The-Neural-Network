@@ -3,7 +3,7 @@
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,18 +18,19 @@ from src.database.interactions import (
     database_summary,
     recommendation_serves,
     user_movie_history,
-    users,
 )
 from src.data_quality.boundary import (
     validate_recommendation_request,
     validate_recommendation_response,
 )
 from src.data_quality.quality_logging import log_validation_failure
+from src.service.age_policy import DEFAULT_CERTIFICATIONS, CertificationIndex, age_bracket
 from src.service.cold_start import recommend_cold_start
 from src.service.cost_aware_treatment import CostAwareTreatmentServer
 from src.service.model_adapter import recommend
 from src.service.model_registry import ModelRegistry
 from src.service.store import ProfileStore
+from src.service.user_lookup import resolve_age
 from src.experimentation.manager import ExperimentManager
 from src.service.experiment_routing import RecommendationRouter, ServingRequest, ServingResult, TreatmentServer
 from src.model.routing import uses_svd
@@ -43,12 +44,16 @@ def create_app(
     experiment_manager: ExperimentManager | None = None,
     treatment_server: TreatmentServer | None = None,
     experiment_eligibility: Callable[[ServingRequest], bool] | None = None,
+    user_lookup: Callable[[str], Mapping] | None = None,
+    certification_index: CertificationIndex | None = None,
 ) -> Flask:
     app = Flask(__name__)
     app.config.update(
         EXPERIMENTS_ENABLED=os.getenv("EXPERIMENTS_ENABLED") == "true",
         EXPERIMENT_ID=os.getenv("EXPERIMENT_ID"),
-        CONTROL_SERVING_POLICY="legacy",
+        # Versioned serving policy: the legacy pipeline plus the age content filter.
+        CONTROL_SERVING_POLICY="legacy+age_filter_v1",
+        USER_AGE_LOOKUP_TIMEOUT_SECONDS=float(os.getenv('USER_AGE_LOOKUP_TIMEOUT_SECONDS', '0.1')),
         COST_AWARE_TREATMENT_ENABLED=os.getenv("COST_AWARE_TREATMENT_ENABLED") == "true",
         COST_AWARE_WEIGHT="0.15",
         COST_AWARE_CANDIDATE_MULTIPLIER=5,
@@ -118,6 +123,8 @@ def create_app(
     app.extensions['profile_store'] = store
     app.extensions['experiment_manager'] = manager
     app.extensions['recommendation_router'] = router
+    certifications = certification_index or DEFAULT_CERTIFICATIONS
+    app.extensions['certification_index'] = certifications
 
     @app.errorhandler(HTTPException)
     def handle_http_error(error):
@@ -219,15 +226,19 @@ def create_app(
         if default is None or app.extensions.get('recommendation_model', True) is None:
             return jsonify(error='Service Unavailable', message='Model unavailable'), 503
 
-        users.create_missing_many([{'user_id': user_id}])
+        is_new_user = cold_start_jobs.create_user_and_enqueue(user_id)
+        age = resolve_age(user_id, known_absent=is_new_user, lookup=user_lookup,
+                          timeout=app.config['USER_AGE_LOOKUP_TIMEOUT_SECONDS'])
+        bracket = age_bracket(age.age)
 
         history_rows = user_movie_history.get_user_history(user_id)
         excluded_movie_ids = {str(row.movie_id) for row in history_rows}
         context = ServingRequest(user_id=user_id, exclude_movie_ids=frozenset(excluded_movie_ids),
-                                 has_history=bool(history_rows))
+                                 has_history=bool(history_rows), is_new_user=is_new_user,
+                                 age_bracket=bracket)
         decision = None
-        experiment_reason = 'disabled'
-        if enabled and app.config['EXPERIMENTS_ENABLED'] is True:
+        experiment_reason = 'new_user' if is_new_user else 'disabled'
+        if enabled and app.config['EXPERIMENTS_ENABLED'] is True and not is_new_user:
             try:
                 eligible = eligibility(context)
                 if not isinstance(eligible, bool):
@@ -242,17 +253,23 @@ def create_app(
 
         def serve_control(handle):
             loaded_model = handle.bundle
-            if history_rows and uses_svd(loaded_model, user_id):
+            blocked = certifications.blocked(loaded_model, bracket)
+            if is_new_user:
                 movie_ids, route = recommend(
                     loaded_model, user_id, k=20,
-                    exclude_movie_ids=excluded_movie_ids,
+                    exclude_movie_ids=excluded_movie_ids, allow_svd=False, blocked=blocked,
+                )
+            elif uses_svd(loaded_model, user_id):
+                movie_ids, route = recommend(
+                    loaded_model, user_id, k=20,
+                    exclude_movie_ids=excluded_movie_ids, blocked=blocked,
                 )
             else:
                 try:
                     result = recommend_cold_start(
                         loaded_model, store, user_id, k=20,
                         exclude_movie_ids=excluded_movie_ids,
-                        allow_svd=False,
+                        allow_svd=False, blocked=blocked,
                     )
                 except (SQLAlchemyError, RuntimeError) as error:
                     result = None
@@ -261,12 +278,8 @@ def create_app(
                     movie_ids, route = recommend(
                         loaded_model, user_id, k=20,
                         exclude_movie_ids=excluded_movie_ids,
-                        allow_svd=False,
+                        allow_svd=False, blocked=blocked,
                     )
-                    try:
-                        store.enqueue(user_id)
-                    except (SQLAlchemyError, RuntimeError) as error:
-                        logger.warning('profile_job_enqueue_failed user_id=%s error_type=%s', user_id, type(error).__name__)
                 else:
                     movie_ids, route = result
 
@@ -289,7 +302,8 @@ def create_app(
             )
             context = replace(context, exclude_movie_ids=context.exclude_movie_ids | trained_history)
             if cost_config is not None:
-                request_router = RecommendationRouter(CostAwareTreatmentServer.for_model(treatment, store, cost_config))
+                request_router = RecommendationRouter(CostAwareTreatmentServer.for_model(
+                    treatment, store, cost_config, certifications))
             elif treatment_server is not None and 'treatment' in snapshot.pins:
                 def serve_pinned_treatment(request, assignment):
                     result = treatment_server(request, assignment)
@@ -336,8 +350,10 @@ def create_app(
         )
         elapsed_ms = (time.perf_counter() - started) * 1000
         logger.info(
-            'recommendation user_id=%s route=%s model_version=%s duration_ms=%.2f status=200 request_id=%s model_sha256=%s model_version_id=%s',
+            'recommendation user_id=%s route=%s model_version=%s duration_ms=%.2f status=200 request_id=%s model_sha256=%s model_version_id=%s '
+            'policy=%s age_source=%s age_bracket=%s age_lookup_ms=%.2f',
             user_id, route, served.model_version, elapsed_ms, request_id, served.model_sha256, served.model_version,
+            served.policy, age.source, bracket, age.lookup_ms,
         )
         if enabled:
             logger.info(

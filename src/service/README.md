@@ -21,6 +21,27 @@ watching then rating the same movie count as one movie; account creation does no
 count. The request also reads `user_movie_history` to exclude movies seen since the
 model was trained. New history does not update SVD factors: users below the trained
 threshold use a saved profile or popularity fallback until retraining and promotion.
+SVD eligibility comes from the trained bundle even if the live history table has no
+rows for the user. A user first created by the recommendation endpoint is queued
+atomically for profile generation and receives popularity on that request; existing
+users without a profile receive popularity without a new job. Experiment assignment
+is deferred on that first request.
+
+**Age filtering.** Every request resolves the user's age before routing
+(`service/user_lookup.py`). A saved `users.age` is used directly. When it is NULL
+(new users and stub rows created from Kafka alike), the API calls the course User
+API (`USER_LOOKUP_URL_TEMPLATE`, timeout `USER_AGE_LOOKUP_TIMEOUT_SECONDS`, default
+0.1 s) and saves age, occupation, gender, and self-descriptions to `users`. A
+timeout, error, 404, or missing age is served as under 13 and retried on the next
+request. `service/age_policy.py` then removes blocked movies before ranking on
+every route (SVD, LLM profile, popularity, and cost-aware Treatment candidates):
+under 13 may see only `G`/`PG`; 13-17 may also see `PG-13`; adults are unfiltered.
+Any other `movies.us_certification`, including NULL (NR, unrated, or not yet
+backfilled), is blocked for minors. Certifications are cached per loaded catalog
+and refreshed every five minutes. The `movies.us_certification` backfill must run
+before deployment: with no certifications, minors receive no movies and the
+request returns 500. Each `recommendation` log line records `policy`,
+`age_source`, `age_bracket`, and `age_lookup_ms`.
 
 `GET /database/summary` is public and returns row counts for each application table.
 `GET /database/cold-start-jobs?status=pending&offset=0&limit=50` returns paginated
@@ -110,7 +131,8 @@ through the existing audit/history handling. Setting the app's enable flag false
 also stops decisions for an app constructed with experimentation enabled.
 
 Control is the existing SVD/profile/popularity pipeline, declared by
-`CONTROL_SERVING_POLICY` (default `legacy`). Its version is the loaded bundle's
+`CONTROL_SERVING_POLICY` (default `legacy+age_filter_v1`, the legacy pipeline
+plus the age filter; experiments must name this as their Control policy). Its version is the loaded bundle's
 embedded version or the existing configured `MODEL_VERSION`; unknown versions
 cannot establish an exposure. A matching Control policy includes the pipeline's
 normal cold-start/popularity paths. Their actual routes remain unchanged.

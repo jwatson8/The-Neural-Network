@@ -23,6 +23,11 @@ from src.model_updates.snapshot import window, normalize_events, capture
 from src.tests.test_service import make_model
 
 
+def adult_lookup(user_id):
+    """User API stub: these tests cover routing, not the age filter."""
+    return {'age': 30}
+
+
 class EvaluationTests(unittest.TestCase):
     def test_dst_windows_and_schedule(self):
         a, b = window(date(2026, 3, 8))
@@ -210,7 +215,7 @@ class PipelineTests(unittest.TestCase):
     def test_api_reports_embedded_model_version(self):
         from src.service.api import create_app
         from src.service.store import ProfileStore
-        app = create_app(model=joblib.load(self.root/'model.joblib'),
+        app = create_app(user_lookup=adult_lookup, model=joblib.load(self.root/'model.joblib'),
                          profile_store=ProfileStore())
         self.assertEqual(app.test_client().get('/health').json['model_version'], 'baseline')
 

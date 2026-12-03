@@ -38,8 +38,9 @@ def recommendation_scores(model, user_id, *, allow_svd=True):
 
 
 def recommend(
-    model, user_id, k=20, *, exclude_movie_ids=None, allow_svd=True
+    model, user_id, k=20, *, exclude_movie_ids=None, allow_svd=True, blocked=None
 ):
+    """Rank the top ``k`` movies; ``blocked`` is an optional age-policy mask."""
     if not 1 <= k <= 20:
         raise ValueError('k must be between 1 and 20')
 
@@ -47,6 +48,8 @@ def recommend(
     scores, route = recommendation_scores(model, user_id, allow_svd=allow_svd)
     if seen:
         scores[list(seen)] = -np.inf
+    if blocked is not None:
+        scores[blocked] = -np.inf
     excluded = {str(movie_id) for movie_id in (exclude_movie_ids or ())}
     for index, movie in enumerate(model['movies']):
         if str(movie['movie_id']) in excluded:

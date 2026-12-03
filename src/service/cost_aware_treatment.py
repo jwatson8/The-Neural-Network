@@ -8,6 +8,7 @@ from src.experimentation.cost_reranking import (
     POLICY, CostAwareConfig, RerankingUnavailable, rerank, treatment_version,
 )
 from src.experimentation.decisions import ExperimentDecision
+from src.service.age_policy import DEFAULT_CERTIFICATIONS
 from src.service.experiment_routing import ServingRequest, ServingResult
 from src.service.recommendation_candidates import CandidateSource, LoadedModelCandidates
 
@@ -22,8 +23,9 @@ class CostAwareTreatmentServer:
     model_sha256: str | None = None
 
     @classmethod
-    def for_model(cls, handle, store, config):
-        return cls(LoadedModelCandidates(handle.bundle, store), handle.version, config,
+    def for_model(cls, handle, store, config, certifications=None):
+        source = LoadedModelCandidates(handle.bundle, store, certifications or DEFAULT_CERTIFICATIONS)
+        return cls(source, handle.version, config,
                    model_sha256=handle.sha256)
 
     @property

@@ -22,7 +22,7 @@ def cold_start_scores(model, store, user_id, *, allow_svd=True):
 
 
 def recommend_cold_start(
-    model, store, user_id, k=20, *, exclude_movie_ids=None, allow_svd=True
+    model, store, user_id, k=20, *, exclude_movie_ids=None, allow_svd=True, blocked=None
 ):
     if not 1 <= k <= 20:
         raise ValueError('k must be between 1 and 20')
@@ -34,6 +34,8 @@ def recommend_cold_start(
     seen = model['seen'].get(user_id, set())
     if seen:
         scores[list(seen)] = -np.inf
+    if blocked is not None:
+        scores[blocked] = -np.inf
     ranked = np.argsort(-scores, kind='stable')
     ids = []
     excluded = {str(movie_id) for movie_id in (exclude_movie_ids or ())}
