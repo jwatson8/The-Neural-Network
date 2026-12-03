@@ -23,6 +23,11 @@ from src.service.store import ProfileStore
 from src.tests.test_service import make_model, ContentMatrix
 
 
+def adult_lookup(user_id):
+    """User API stub: these tests cover routing, not the age filter."""
+    return {'age': 30}
+
+
 def scoring_model(count=60):
     model = make_model()
     model['movies'] = [{'movie_id': f'movie-{i}'} for i in range(count)]
@@ -52,13 +57,13 @@ class CostAwareServingTests(unittest.TestCase):
         now = datetime.now(UTC)
         self.experiment = experiments.create(ExperimentCreate(name='cost-rerank', status='running',
             starts_at=now-timedelta(hours=1), ends_at=now+timedelta(hours=1), traffic_allocation='1', treatment_allocation='1',
-            control_policy='legacy', control_version='trained-model-v1', treatment_policy=POLICY, treatment_version=self.version))
+            control_policy='legacy+age_filter_v1', control_version='trained-model-v1', treatment_policy=POLICY, treatment_version=self.version))
 
     def app(self, **config):
         settings = dict(TESTING=True, EXPERIMENTS_ENABLED=True,
                         EXPERIMENT_ID=str(self.experiment.experiment_id), COST_AWARE_TREATMENT_ENABLED=True)
         settings.update(config)
-        return create_app(model=self.model, profile_store=self.store, config=settings)
+        return create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, config=settings)
 
     def history(self, user='warm'):
         users.create_missing_many([{'user_id': user}])
@@ -85,7 +90,7 @@ class CostAwareServingTests(unittest.TestCase):
         self.assertIsNotNone(record.experiment_assignment_id)
         self.assertFalse(set(ids).intersection({f'movie-{i}' for i in range(10)}))
         source = LoadedModelCandidates(self.model, self.store)
-        request = ServingRequest('warm', frozenset({'movie-10'}), k=2, has_history=True)
+        request = ServingRequest('warm', frozenset({'movie-10'}), k=2, has_history=True, age_bracket='adult')
         before = source(request, 10)
         np.testing.assert_allclose([item.score for item in before.candidates],
                                   [self.model['movie_factors'][0, int(item.movie_id.split('-')[1])] for item in before.candidates])
@@ -99,7 +104,7 @@ class CostAwareServingTests(unittest.TestCase):
         ids, record = self.serve('cold')
         self.assertEqual(record.model_route, 'cost_aware:llm_content')
         self.assertIsNotNone(record.experiment_assignment_id)
-        pool = LoadedModelCandidates(self.model, self.store)(ServingRequest('cold', frozenset(), k=2), 30)
+        pool = LoadedModelCandidates(self.model, self.store)(ServingRequest('cold', frozenset(), k=2, age_bracket='adult'), 30)
         for item in pool.candidates:
             index = int(item.movie_id.split('-')[1])
             expected = (1 if index % 3 == 0 else 0) - .7 * (1 if index % 3 == 1 else 0) + .02 * self.model['popularity'][index]
@@ -113,7 +118,7 @@ class CostAwareServingTests(unittest.TestCase):
         self.assertEqual(record.model_route, 'popularity_fallback')
         self.assertIsNone(record.experiment_assignment_id)
         self.assertEqual(self.store.claim_next()['user_id'], 'new-user')
-        pool = LoadedModelCandidates(self.model, self.store)(ServingRequest('other', frozenset()), 100)
+        pool = LoadedModelCandidates(self.model, self.store)(ServingRequest('other', frozenset(), age_bracket='adult'), 100)
         self.assertEqual(len(pool.candidates), 60)
         self.assertEqual(pool.candidates[0].score, self.model['popularity'][0])
 
@@ -122,7 +127,7 @@ class CostAwareServingTests(unittest.TestCase):
         self.store.save_profile('cold', 'action', 'drama')
         for user, has_history in (('warm', True), ('cold', False), ('new', False)):
             with self.subTest(user=user):
-                context = ServingRequest(user, frozenset(), k=20, has_history=has_history)
+                context = ServingRequest(user, frozenset(), k=20, has_history=has_history, age_bracket='adult')
                 source = LoadedModelCandidates(self.model, self.store)
                 pool = source(context, 100)
                 from src.experimentation.cost_reranking import rerank
@@ -202,7 +207,7 @@ class CostAwareServingTests(unittest.TestCase):
     def test_disabled_adapter_and_control_remain_unaffected(self):
         for user, settings in (('disabled', {'EXPERIMENTS_ENABLED': False}),
                                ('not-registered', {'COST_AWARE_TREATMENT_ENABLED': False})):
-            app = create_app(model=self.model, profile_store=self.store, config=dict(TESTING=True,
+            app = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, config=dict(TESTING=True,
                 EXPERIMENTS_ENABLED=settings.get('EXPERIMENTS_ENABLED', True),
                 EXPERIMENT_ID=str(self.experiment.experiment_id),
                 COST_AWARE_TREATMENT_ENABLED=settings.get('COST_AWARE_TREATMENT_ENABLED', True)))
@@ -238,7 +243,7 @@ class CostAwareServingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recommend(self.model, 'warm', k=21)
         source = LoadedModelCandidates(self.model, self.store)
-        request = ServingRequest('new', frozenset())
+        request = ServingRequest('new', frozenset(), age_bracket='adult')
         for limit in (0, 201):
             with self.assertRaises(ValueError):
                 source(request, limit)
@@ -264,7 +269,7 @@ class CostAwareServingTests(unittest.TestCase):
 
     def test_custom_hosting_adapter_remains_injectable_and_registration_is_explicit(self):
         with self.assertRaises(ValueError):
-            create_app(model=self.model, profile_store=self.store, treatment_server=Mock(), config={
+            create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, treatment_server=Mock(), config={
                 'EXPERIMENTS_ENABLED': True, 'EXPERIMENT_ID': str(self.experiment.experiment_id),
                 'COST_AWARE_TREATMENT_ENABLED': True})
         with self.assertRaises(ValueError):

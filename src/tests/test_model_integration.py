@@ -20,6 +20,11 @@ from src.service.api import create_app
 from src.service.store import ProfileStore
 
 
+def adult_lookup(user_id):
+    """User API stub: these tests cover routing, not the age filter."""
+    return {'age': 30}
+
+
 class ModelIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,7 +77,7 @@ class ModelIntegrationTests(unittest.TestCase):
         )
         self.store = ProfileStore()
         self.store.seed_profiles(ROOT / 'src/model/llm_profiles.json')
-        self.app = create_app(model=self.model, profile_store=self.store, config={'TESTING': True})
+        self.app = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, config={'TESTING': True})
         self.client = self.app.test_client()
 
     def test_real_model_matches_original_m0_warm_and_all_seeded_profiles(self):
@@ -99,7 +104,7 @@ class ModelIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(reopened.get_profile(uid))
 
     def test_missing_model_is_unhealthy(self):
-        app = create_app(profile_store=self.store, config={'MODEL_PATH': str(Path(self.directory.name)/'missing.joblib')})
+        app = create_app(user_lookup=adult_lookup, profile_store=self.store, config={'MODEL_PATH': str(Path(self.directory.name)/'missing.joblib')})
         self.assertEqual(app.test_client().get('/health').status_code, 503)
 
 

@@ -1,6 +1,6 @@
 """Bounded, scored candidates from the same inference paths as Control."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
@@ -8,6 +8,7 @@ import numpy as np
 from src.data_quality.boundary import validate_recommendation_item
 from src.experimentation.cost_reranking import ScoredCandidate
 from src.model.routing import uses_svd
+from src.service.age_policy import DEFAULT_CERTIFICATIONS, CertificationIndex
 from src.service.cold_start import cold_start_scores
 from src.service.experiment_routing import ServingRequest
 from src.service.model_adapter import recommendation_scores
@@ -30,6 +31,7 @@ class CandidateSource(Protocol):
 class LoadedModelCandidates:
     model: dict
     profile_store: object
+    certifications: CertificationIndex = field(default=DEFAULT_CERTIFICATIONS)
 
     def __call__(self, request: ServingRequest, limit: int) -> CandidatePool:
         if not 1 <= limit <= MAX_CANDIDATES:
@@ -49,6 +51,7 @@ class LoadedModelCandidates:
         scores = np.asarray(scores, dtype=float).copy()
         if scores.ndim != 1 or len(scores) != len(self.model['movies']):
             raise ValueError('model scores do not match the catalog')
+        self.certifications.apply(self.model, request.age_bracket, scores)
         seen = self.model['seen'].get(request.user_id, ())
         if seen:
             scores[list(seen)] = -np.inf

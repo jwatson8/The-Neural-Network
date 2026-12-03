@@ -62,7 +62,9 @@ def synthetic_diagnostic():
     prices = {movie['movie_id']: Decimal('10' if i % 3 == 0 else '.1') for i, movie in enumerate(catalog)}
     reports = []
     for user, has_history in (('warm-a', True), ('cold', False), ('unknown', False)):
-        request = ServingRequest(user, frozenset(), k=5, has_history=has_history)
+        request = ServingRequest(user, frozenset(), k=5, has_history=has_history,
+                                 # Offline cost analysis; no age filter and no DB reads.
+                                 age_bracket='adult')
         pool = source(request, config.candidate_limit(request.k))
         reports.append(compare_candidates(pool.candidates, prices, route=pool.route, k=request.k, config=config))
     return dict(diagnostic_only=True, data='synthetic', model_version='synthetic-diagnostic-v1',

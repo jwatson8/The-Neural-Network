@@ -32,6 +32,11 @@ from src.tests.test_model_registry import activate, install, write_bundle
 from src.tests.test_service import make_model
 
 
+def adult_lookup(user_id):
+    """User API stub: these tests cover routing, not the age filter."""
+    return {'age': 30}
+
+
 class ExperimentApiTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
@@ -52,7 +57,7 @@ class ExperimentApiTests(unittest.TestCase):
         return experiments.create(ExperimentCreate(**(dict(
             name=str(uuid4()), status='running', starts_at=self.now - timedelta(hours=1),
             ends_at=self.now + timedelta(hours=1), traffic_allocation='1', treatment_allocation='0',
-            control_policy='legacy', control_version='baseline-v1',
+            control_policy='legacy+age_filter_v1', control_version='baseline-v1',
             treatment_policy='stub-treatment', treatment_version='treatment-v1',
         ) | overrides)))
 
@@ -60,7 +65,7 @@ class ExperimentApiTests(unittest.TestCase):
         settings = dict(TESTING=True, MODEL_VERSION='baseline-v1', EXPERIMENTS_ENABLED=enabled,
                         EXPERIMENT_ID=str(experiment.experiment_id if experiment else uuid4()))
         settings.update(config or {})
-        return create_app(model=self.model, profile_store=self.store, config=settings,
+        return create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, config=settings,
                           treatment_server=provider, experiment_eligibility=eligibility, experiment_manager=manager)
 
     def treatment_result(self, **overrides):
@@ -279,7 +284,7 @@ class ExperimentApiTests(unittest.TestCase):
         experiment = self.experiment()
         manager = Mock()
         manager.decide.return_value = ExperimentDecision(experiment.experiment_id, DecisionReason.ASSIGNED,
-            assignment_id=uuid4(), variant='control', policy='legacy', version='baseline-v1')
+            assignment_id=uuid4(), variant='control', policy='legacy+age_filter_v1', version='baseline-v1')
         response = self.app(experiment, manager=manager).test_client().get('/recommend/warm')
         self.assertEqual(response.status_code, 500)
         self.assertEqual(recommendation_serves.list_records(), [])
@@ -411,7 +416,7 @@ class ExperimentApiTests(unittest.TestCase):
                 EXPERIMENTS_ENABLED=True, COST_AWARE_TREATMENT_ENABLED=True,
                 CONTROL_MODEL_VERSION='A', TREATMENT_MODEL_VERSION='B',
             )
-            app = create_app(profile_store=self.store, config=settings,
+            app = create_app(user_lookup=adult_lookup, profile_store=self.store, config=settings,
                              experiment_eligibility=lambda context: context.user_id != 'outside')
             registry = app.extensions['model_registry']
             entered, release = Event(), Event()
@@ -463,7 +468,7 @@ class ExperimentApiTests(unittest.TestCase):
             self.assertTrue(all(row.experiment_assignment_id is None for row in records if row.user_id == 'outside'))
             self.assertTrue(all(row.model_route.startswith('cost_aware:') for row in records if row.user_id == 'warm'))
 
-            app = create_app(profile_store=self.store, config=settings | {'TREATMENT_MODEL_VERSION': 'missing'})
+            app = create_app(user_lookup=adult_lookup, profile_store=self.store, config=settings | {'TREATMENT_MODEL_VERSION': 'missing'})
             fallback = app.test_client().get('/recommend/warm')
             self.assertEqual(fallback.status_code, 200)
             records = recommendation_serves.list_records()

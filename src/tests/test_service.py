@@ -19,6 +19,11 @@ from src.service.model_adapter import recommend
 from src.service.store import ProfileStore
 
 
+def adult_lookup(user_id):
+    """User API stub: these tests cover routing, not the age filter."""
+    return {'age': 30}
+
+
 class DenseResult:
     def __init__(self, values):
         self.values = values
@@ -84,7 +89,7 @@ class ServiceTests(unittest.TestCase):
         audit_patch = patch('src.service.api.recommendation_serves.create')
         self.create_recommendation_serve = audit_patch.start()
         self.addCleanup(audit_patch.stop)
-        self.app = create_app(
+        self.app = create_app(user_lookup=adult_lookup,
             model=make_model(),
             profile_store=self.store,
             config={'TESTING': True, 'MODEL_VERSION': 'test'},

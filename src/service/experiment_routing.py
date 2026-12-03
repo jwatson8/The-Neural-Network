@@ -7,6 +7,7 @@ from typing import Protocol
 
 from src.data_quality.boundary import validate_recommendation_response
 from src.experimentation.decisions import ExperimentDecision
+from src.service.age_policy import UNDER_13
 
 LOGGER = logging.getLogger(__name__)
 
@@ -18,6 +19,8 @@ class ServingRequest:
     k: int = 20
     has_history: bool = False
     is_new_user: bool = False
+    # Unknown ages are served with the strictest bracket.
+    age_bracket: str = UNDER_13
 
 
 @dataclass(frozen=True)
