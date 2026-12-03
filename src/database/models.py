@@ -136,6 +136,10 @@ class User(SQLModel, table=True):
 
 class Movie(SQLModel, table=True):
     __tablename__ = "movies"
+    __table_args__ = (
+        CheckConstraint("us_certification IS NULL OR us_certification IN "
+                        "('G', 'PG', 'PG-13', 'R', 'NC-17')", name="ck_movie_us_certification"),
+    )
 
     movie_id: str = Field(primary_key=True, max_length=255)
     title: str = Field(max_length=500, index=True)
@@ -152,6 +156,9 @@ class Movie(SQLModel, table=True):
     license_cost: Decimal | None = Field(
         default=None, max_digits=16, decimal_places=10, ge=0
     )
+    us_certification: str | None = Field(default=None, max_length=10)
+    certification_source: str | None = Field(default=None, max_length=32)
+    certification_checked_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
 class StreamEvent(SQLModel, table=True):

@@ -9,6 +9,7 @@ from src.database.migrations import (
     add_monitoring_schema,
     add_rejected_requests_schema,
     add_stream_event_retention_schema,
+    add_movie_certifications,
 )
 
 
@@ -20,6 +21,7 @@ def migrate_all(engine: Engine, *, bootstrap_if_empty: bool = False) -> None:
     add_monitoring_schema.migrate(engine)
     add_rejected_requests_schema.migrate(engine)
     add_stream_event_retention_schema.migrate(engine)
+    add_movie_certifications.migrate(engine)
 
 
 def main() -> None:
