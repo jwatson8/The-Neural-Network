@@ -68,8 +68,10 @@ but does not convert plus signs, punctuation, or titles. The referenced movie mu
 already exist. Every observed stream user receives an idempotent minimal local
 row because the unkeyed Kafka topic cannot guarantee cross-partition account order;
 only explicit account events and API activity enqueue profile generation.
-Kafka user IDs must contain ASCII digits only; malformed identifiers are rejected
-before user or event persistence.
+Kafka user IDs must be positive ASCII integers without leading zeros (the course
+User API's format); malformed identifiers are rejected before user or event
+persistence. `/recommend` serves malformed IDs kid-safe popularity results but
+writes no user row, profile job or serve record for them.
 Each record is keyed by
 its Kafka topic, partition, and offset for replay-safe persistence; accepted watch
 and rating events update `user_movie_history`, and watches also create licensing

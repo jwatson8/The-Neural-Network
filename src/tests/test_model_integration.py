@@ -91,7 +91,7 @@ class ModelIntegrationTests(unittest.TestCase):
 
     def test_profile_created_after_request_changes_next_request_without_restart(self):
         from src.service.profile_worker import process_one, PreferenceProfile
-        uid = 'integration-new-user'
+        uid = '4001'
         before = self.client.get('/recommend/' + uid).get_data(as_text=True)
         with patch('src.service.profile_worker.fetch_descriptions', return_value=('space adventures', 'horror')), \
              patch('src.service.profile_worker.generate_profile', return_value=(PreferenceProfile(positive='space adventures science fiction', negative='horror'), None)):

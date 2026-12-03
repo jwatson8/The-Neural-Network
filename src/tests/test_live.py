@@ -267,6 +267,18 @@ class LiveTests(unittest.TestCase):
         self.assertIsNone(users.get("91230912i3123"))
         self.assertEqual(stream_events.list_records(), [])
 
+    def test_zero_and_leading_zero_stream_users_are_rejected(self):
+        movies.create(movie_id="live-movie", title="Live movie")
+        for offset, user_id in enumerate(("0", "007", "-7", "+7")):
+            with self.subTest(user_id=user_id):
+                result = handle_line(
+                    self.store, "topic", 0, 70 + offset,
+                    f"2026-10-11T12:00:00Z,{user_id},GET /data/m/live-movie/0.mpg",
+                )
+                self.assertEqual(result, "invalid")
+                self.assertIsNone(users.get(user_id))
+        self.assertEqual(stream_events.list_records(), [])
+
     def test_mixed_poll_batches_account_watch_job_and_validation_log(self):
         movies.create(movie_id="live-movie", title="Live movie")
         records = [

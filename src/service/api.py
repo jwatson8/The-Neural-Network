@@ -18,11 +18,13 @@ from src.database.interactions import (
     database_summary,
     recommendation_serves,
     user_movie_history,
+    users,
 )
 from src.data_quality.boundary import (
     validate_recommendation_request,
     validate_recommendation_response,
 )
+from src.data_quality.identifiers import is_canonical_user_id
 from src.data_quality.quality_logging import log_validation_failure
 from src.service.age_policy import DEFAULT_CERTIFICATIONS, CertificationIndex, age_bracket
 from src.service.cold_start import recommend_cold_start
@@ -30,7 +32,7 @@ from src.service.cost_aware_treatment import CostAwareTreatmentServer
 from src.service.model_adapter import recommend
 from src.service.model_registry import ModelRegistry
 from src.service.store import ProfileStore
-from src.service.user_lookup import resolve_age
+from src.service.user_lookup import AgeResolution, resolve_age
 from src.experimentation.manager import ExperimentManager
 from src.service.experiment_routing import RecommendationRouter, ServingRequest, ServingResult, TreatmentServer
 from src.model.routing import uses_svd
@@ -226,18 +228,40 @@ def create_app(
         if default is None or app.extensions.get('recommendation_model', True) is None:
             return jsonify(error='Service Unavailable', message='Model unavailable'), 503
 
-        is_new_user = cold_start_jobs.create_user_and_enqueue(user_id)
-        age = resolve_age(user_id, known_absent=is_new_user, lookup=user_lookup,
-                          timeout=app.config['USER_AGE_LOOKUP_TIMEOUT_SECONDS'])
+        has_user_row = False
+        if is_canonical_user_id(user_id):
+            stored = users.get(user_id)
+            if stored is not None and stored.age is not None:
+                is_new_user, has_user_row = False, True
+                age = AgeResolution(stored.age, 'db', 0.0)
+            else:
+                created = []
+                # Ask the course API before creating a row: a definite "not found"
+                # leaves no user row or profile job behind.
+                age = resolve_age(
+                    user_id, known_absent=True, lookup=user_lookup,
+                    timeout=app.config['USER_AGE_LOOKUP_TIMEOUT_SECONDS'],
+                    ensure_user=(None if stored is not None else
+                                 lambda: created.append(cold_start_jobs.create_user_and_enqueue(user_id))),
+                )
+                has_user_row = stored is not None or age.source != 'not_found'
+                is_new_user = stored is None and (bool(created and created[0]) or not has_user_row)
+            history_rows = user_movie_history.get_user_history(user_id) if has_user_row else []
+        else:
+            # No course user has this ID: serve as a new user in the strictest age
+            # bracket, without creating a user row, profile job or serve record.
+            is_new_user = True
+            age = AgeResolution(None, 'invalid_id', 0.0)
+            history_rows = []
         bracket = age_bracket(age.age)
 
-        history_rows = user_movie_history.get_user_history(user_id)
         excluded_movie_ids = {str(row.movie_id) for row in history_rows}
         context = ServingRequest(user_id=user_id, exclude_movie_ids=frozenset(excluded_movie_ids),
                                  has_history=bool(history_rows), is_new_user=is_new_user,
                                  age_bracket=bracket)
         decision = None
-        experiment_reason = 'new_user' if is_new_user else 'disabled'
+        experiment_reason = ('unknown_user' if not has_user_row
+                             else 'new_user' if is_new_user else 'disabled')
         if enabled and app.config['EXPERIMENTS_ENABLED'] is True and not is_new_user:
             try:
                 eligible = eligibility(context)
@@ -336,18 +360,19 @@ def create_app(
         exposure = {}
         if decision is not None and decision.assigned and decision.assignment_id is not None and served.fulfilled:
             exposure['experiment_assignment_id'] = decision.assignment_id
-        recommendation_serves.create(
-            request_id=request_id,
-            **exposure,
-            user_id=user_id,
-            served_at=datetime.now(UTC),
-            model_route=route,
-            model_version=served.model_version,
-            recommendations=[{'movie_id': movie_id} for movie_id in movie_ids],
-            request_received_at=request_received_at,
-            serve_duration_ms=0,
-            request_started_at=started,
-        )
+        if has_user_row:  # The serve table references users.
+            recommendation_serves.create(
+                request_id=request_id,
+                **exposure,
+                user_id=user_id,
+                served_at=datetime.now(UTC),
+                model_route=route,
+                model_version=served.model_version,
+                recommendations=[{'movie_id': movie_id} for movie_id in movie_ids],
+                request_received_at=request_received_at,
+                serve_duration_ms=0,
+                request_started_at=started,
+            )
         elapsed_ms = (time.perf_counter() - started) * 1000
         logger.info(
             'recommendation user_id=%s route=%s model_version=%s duration_ms=%.2f status=200 request_id=%s model_sha256=%s model_version_id=%s '

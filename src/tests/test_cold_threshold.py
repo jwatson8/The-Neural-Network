@@ -40,7 +40,7 @@ class ThresholdTests(unittest.TestCase):
         self.model = make_model()
 
     def record_history(self, movie_indices):
-        users.create_missing_many([{"user_id": "warm"}])
+        users.create_missing_many([{"user_id": "1001"}])
         records = [
             {
                 "movie_id": str(self.model["movies"][index]["movie_id"]),
@@ -51,7 +51,7 @@ class ThresholdTests(unittest.TestCase):
         movies.create_missing_many(records)
         return stream_events.create_many(
             {
-                "user_id": "warm",
+                "user_id": "1001",
                 "movie_id": record["movie_id"],
                 "event_type": "watch",
                 "event_time": "2026-01-01T00:00:00Z",
@@ -60,39 +60,39 @@ class ThresholdTests(unittest.TestCase):
         )
 
     def test_nine_uses_content_ten_uses_svd_and_excludes_seen(self):
-        self.store.save_profile('warm', 'action', '')
-        self.model['seen']['warm'] = set(range(10, 19))
+        self.store.save_profile('1001', 'action', '')
+        self.model['seen']['1001'] = set(range(10, 19))
         self.record_history(range(10, 19))
         client = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store).test_client()
         with patch('src.service.api.recommend', wraps=recommend) as svd:
-            response = client.get('/recommend/warm')
+            response = client.get('/recommend/1001')
             svd.assert_not_called()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.text.split(',')[0], 'movie-1')
         self.assertFalse(set(response.text.split(',')) & {f'movie-{i}' for i in range(10, 19)})
-        self.model['seen']['warm'].add(19)
+        self.model['seen']['1001'].add(19)
         self.record_history([19])
         with patch('src.service.api.recommend', wraps=recommend) as svd:
-            response = client.get('/recommend/warm')
+            response = client.get('/recommend/1001')
             svd.assert_called_once()
         self.assertEqual(response.text.split(',')[0], 'movie-0')
-        self.assertEqual(recommend(self.model, 'warm')[1], 'collaborative_svd')
+        self.assertEqual(recommend(self.model, '1001')[1], 'collaborative_svd')
 
     def test_low_history_pending_or_empty_profile_uses_popularity(self):
-        self.model['seen']['warm'] = set(range(9))
+        self.model['seen']['1001'] = set(range(9))
         client = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store).test_client()
-        self.assertEqual(client.get('/recommend/warm').text.split(',')[0], 'movie-21')
-        self.assertEqual(self.store.claim_next()['user_id'], 'warm')
-        self.store.save_profile('warm', '', '')
-        self.assertEqual(client.get('/recommend/warm').text.split(',')[0], 'movie-21')
-        self.assertEqual(recommend(self.model, 'warm')[1], 'popularity_fallback')
+        self.assertEqual(client.get('/recommend/1001').text.split(',')[0], 'movie-21')
+        self.assertEqual(self.store.claim_next()['user_id'], '1001')
+        self.store.save_profile('1001', '', '')
+        self.assertEqual(client.get('/recommend/1001').text.split(',')[0], 'movie-21')
+        self.assertEqual(recommend(self.model, '1001')[1], 'popularity_fallback')
 
     def test_evaluation_and_serving_share_boundary(self):
-        profiles = FrozenProfiles([dict(user_id='warm', positive='action', negative='')])
-        self.model['seen']['warm'] = set(range(10, 19))
-        self.assertEqual(rank(self.model, 'warm', profiles)[0], 'movie-1')
-        self.model['seen']['warm'].add(19)
-        self.assertEqual(rank(self.model, 'warm', profiles)[0], 'movie-0')
+        profiles = FrozenProfiles([dict(user_id='1001', positive='action', negative='')])
+        self.model['seen']['1001'] = set(range(10, 19))
+        self.assertEqual(rank(self.model, '1001', profiles)[0], 'movie-1')
+        self.model['seen']['1001'].add(19)
+        self.assertEqual(rank(self.model, '1001', profiles)[0], 'movie-0')
         self.assertFalse(uses_svd(self.model, 'not-trained'))
 
     def test_repeated_minutes_and_ratings_count_one_distinct_movie(self):
