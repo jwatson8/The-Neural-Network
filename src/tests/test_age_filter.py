@@ -120,6 +120,17 @@ class FetchUserTests(unittest.TestCase):
         self.assertEqual(urlopen.call_args.kwargs['timeout'], 0.1)
         self.assertEqual(urlopen.call_args.args[0].full_url, 'http://course/user/a%20b')
 
+    def test_slowly_streamed_body_hits_overall_deadline(self):
+        class Dribble(io.BytesIO):
+            def read1(self, size=-1):
+                clock[0] += 0.03  # each byte arrives 30 ms after the last
+                return super().read1(1)
+        clock = [0.0]
+        with patch('src.service.user_lookup.urlopen', return_value=Dribble(b'{"age": 30}')), \
+                patch('src.service.user_lookup.time.monotonic', side_effect=lambda: clock[0]), \
+                self.assertRaises(TimeoutError):
+            fetch_user('slow', 0.1)
+
     def test_missing_user_responses(self):
         not_found = HTTPError('url', 404, 'Not Found', {}, io.BytesIO(b''))
         bad_request = HTTPError('url', 400, 'Bad', {}, io.BytesIO(b'{"message": "user not found"}'))

@@ -18,6 +18,8 @@ from src.database.schemas import UserUpdate
 
 LOGGER = logging.getLogger(__name__)
 
+MAX_CHUNK = 4096
+MAX_BODY = 64 * 1024
 USER_FIELDS = ('age', 'occupation', 'gender', 'self_description_likes', 'self_description_dislikes')
 
 
@@ -46,9 +48,19 @@ def fetch_user(user_id: str, timeout: float) -> Mapping:
     if bearer_token:
         headers['Authorization'] = 'Bearer ' + bearer_token
     request = Request(template.format(user_id=quote(user_id, safe='')), headers=headers)
+    # urlopen's timeout bounds each socket operation, not the whole call, so a
+    # slowly streamed body is also cut off at an overall deadline.
+    deadline = time.monotonic() + timeout
     try:
         with urlopen(request, timeout=timeout) as response:
-            payload = json.load(response)
+            body = bytearray()
+            while chunk := response.read1(MAX_CHUNK):
+                body += chunk
+                if len(body) > MAX_BODY:
+                    raise ValueError('User API response is too large')
+                if time.monotonic() > deadline:
+                    raise TimeoutError('User API response exceeded its deadline')
+            payload = json.loads(body)
     except HTTPError as error:
         if error.code == 404:
             raise UserNotFoundError from None
