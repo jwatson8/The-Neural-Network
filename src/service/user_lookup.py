@@ -32,6 +32,7 @@ class AgeResolution:
     age: int | None
     source: str  # db | api | api_no_age | not_found | timeout | error | unconfigured
     lookup_ms: float
+    gender: str | None = None
 
 
 def fetch_user(user_id: str, timeout: float) -> Mapping:
@@ -123,13 +124,13 @@ def resolve_age(
     """
     started = time.perf_counter()
 
-    def finish(age, source):
-        return AgeResolution(age, source, (time.perf_counter() - started) * 1000)
+    def finish(age, source, gender=None):
+        return AgeResolution(age, source, (time.perf_counter() - started) * 1000, gender)
 
     if not known_absent:
         user = users.get(user_id)
         if user is not None and user.age is not None:
-            return finish(user.age, 'db')
+            return finish(user.age, 'db', user.gender)
     try:
         record = (lookup or (lambda uid: fetch_user(uid, timeout)))(user_id)
     except UserNotFoundError:
@@ -154,4 +155,4 @@ def resolve_age(
             users.update(user_id, **changes)
         except Exception as error:
             LOGGER.warning('user_details_save_failed user_id=%s error_type=%s', user_id, type(error).__name__)
-    return finish(age, 'api' if age is not None else 'api_no_age')
+    return finish(age, 'api' if age is not None else 'api_no_age', changes.get('gender'))

@@ -29,6 +29,7 @@ from src.data_quality.quality_logging import log_validation_failure
 from src.service.age_policy import DEFAULT_CERTIFICATIONS, CertificationIndex, age_bracket
 from src.service.cold_start import recommend_cold_start
 from src.service.cost_aware_treatment import CostAwareTreatmentServer
+from src.service.women_boost_treatment import BOOSTED_GENDER, WomenBoostTreatmentServer
 from src.service.model_adapter import recommend
 from src.service.model_registry import ModelRegistry
 from src.service.store import ProfileStore
@@ -60,6 +61,10 @@ def create_app(
         COST_AWARE_WEIGHT="0.15",
         COST_AWARE_CANDIDATE_MULTIPLIER=5,
         COST_AWARE_MAX_CANDIDATES=200,
+        WOMEN_BOOST_TREATMENT_ENABLED=os.getenv("WOMEN_BOOST_TREATMENT_ENABLED") == "true",
+        WOMEN_BOOST_WEIGHT="0.2",
+        WOMEN_BOOST_POOL_SIZE=100,
+        WOMEN_BOOST_PATH=os.getenv('WOMEN_BOOST_PATH'),
         MODEL_PATH=os.getenv(
             'MODEL_PATH',
             str(Path(__file__).resolve().parents[2] / 'artifacts' / 'model.joblib'),
@@ -86,7 +91,16 @@ def create_app(
     if not isinstance(control_policy, str) or not control_policy.strip() or len(control_policy) > 255:
         raise ValueError('CONTROL_SERVING_POLICY must be a nonblank string of at most 255 characters')
     manager = experiment_manager if experiment_manager is not None else ExperimentManager(enabled=enabled)
-    eligibility = experiment_eligibility if experiment_eligibility is not None else lambda context: True
+    women_boost_enabled = app.config['WOMEN_BOOST_TREATMENT_ENABLED']
+    if not isinstance(women_boost_enabled, bool):
+        raise ValueError('WOMEN_BOOST_TREATMENT_ENABLED must be a boolean')
+    if experiment_eligibility is not None:
+        eligibility = experiment_eligibility
+    elif enabled and women_boost_enabled:
+        # The women's boost experiment enrolls women only; everyone else keeps Control.
+        eligibility = lambda context: context.gender == BOOSTED_GENDER
+    else:
+        eligibility = lambda context: True
 
     managed = app.config['MODEL_ACTIVATION_ENABLED']
     pins = {}
@@ -119,6 +133,15 @@ def create_app(
         cost_config = CostAwareConfig(app.config['COST_AWARE_WEIGHT'],
                                       app.config['COST_AWARE_CANDIDATE_MULTIPLIER'],
                                       app.config['COST_AWARE_MAX_CANDIDATES'])
+    women_config = women_scores = None
+    if enabled and women_boost_enabled:
+        if treatment_server is not None or cost_config is not None:
+            raise ValueError('Choose one Treatment: injected, cost-aware or women boost')
+        from src.experimentation.women_boost import DEFAULT_BOOST_PATH, WomenBoostConfig, load_scores
+
+        women_config = WomenBoostConfig(app.config['WOMEN_BOOST_WEIGHT'], app.config['WOMEN_BOOST_POOL_SIZE'])
+        # Fail at startup, not per request, if the file is bad.
+        women_scores = load_scores(Path(app.config['WOMEN_BOOST_PATH'] or DEFAULT_BOOST_PATH))
     router = RecommendationRouter(treatment=treatment_server)
     if managed:
         registry.watch()
@@ -233,7 +256,7 @@ def create_app(
             stored = users.get(user_id)
             if stored is not None and stored.age is not None:
                 is_new_user, has_user_row = False, True
-                age = AgeResolution(stored.age, 'db', 0.0)
+                age = AgeResolution(stored.age, 'db', 0.0, stored.gender)
             else:
                 created = []
                 # Ask the course API before creating a row: a definite "not found"
@@ -258,7 +281,7 @@ def create_app(
         excluded_movie_ids = {str(row.movie_id) for row in history_rows}
         context = ServingRequest(user_id=user_id, exclude_movie_ids=frozenset(excluded_movie_ids),
                                  has_history=bool(history_rows), is_new_user=is_new_user,
-                                 age_bracket=bracket)
+                                 age_bracket=bracket, gender=age.gender)
         decision = None
         experiment_reason = ('unknown_user' if not has_user_row
                              else 'new_user' if is_new_user else 'disabled')
@@ -328,6 +351,9 @@ def create_app(
             if cost_config is not None:
                 request_router = RecommendationRouter(CostAwareTreatmentServer.for_model(
                     treatment, store, cost_config, certifications))
+            elif women_config is not None:
+                request_router = RecommendationRouter(WomenBoostTreatmentServer.for_model(
+                    treatment, store, women_config, women_scores, certifications))
             elif treatment_server is not None and 'treatment' in snapshot.pins:
                 def serve_pinned_treatment(request, assignment):
                     result = treatment_server(request, assignment)

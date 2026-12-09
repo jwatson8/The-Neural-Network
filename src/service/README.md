@@ -212,3 +212,17 @@ prices come from `movies`, not the observed `licensing_costs` ledger.
 See [Cost-aware Reranking](../experimentation/cost_aware_reranking.md) for the
 scoring equation, conservative lambda default, bounded pool/lookup behavior,
 missing-price rules, injection contract, diagnostic command and limitations.
+
+## Women's Popularity Boost Treatment
+
+`WomenBoostTreatmentServer` (`service/women_boost_treatment.py`) reranks the top
+100 popularity-fallback candidates for women only, adding
+`0.2 * ln(share of women's 7+ ratings)` from the static file
+`experimentation/data/women_popularity_boost.json`. Enable it with
+`EXPERIMENTS_ENABLED=true`, `EXPERIMENT_ID` and `WOMEN_BOOST_TREATMENT_ENABLED=true`
+(off by default; it cannot be combined with the cost-aware or an injected Treatment).
+While enabled, only users whose stored gender is `F` are eligible; men and unknown
+gender are never enrolled. Women on LLM or SVD routes get Control output with no
+exposure. The experiment's Treatment version comes from
+`python -m src.experimentation.women_boost version --model-version <MODEL>`.
+See [the runbook](../../deployment/WOMEN_BOOST_EXPERIMENT.md) for the switch-over.
