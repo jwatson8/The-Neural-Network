@@ -299,9 +299,7 @@ class ExperimentApiTests(unittest.TestCase):
         assignment = experiment_assignments.list_records()[0]
         self.assertEqual(assignment.experiment_id, selected.experiment_id)
         self.assertNotEqual(assignment.experiment_id, other.experiment_id)
-        with self.assertRaisesRegex(ValueError, 'one explicit EXPERIMENT_ID'):
-            self.app(config={'EXPERIMENT_ID': None})
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'one explicit UUID'):
             self.app(config={'EXPERIMENT_ID': [selected.experiment_id, other.experiment_id]})
         with self.assertRaises(ValueError):
             self.app(config={'EXPERIMENTS_ENABLED': 'false'})
@@ -413,7 +411,7 @@ class ExperimentApiTests(unittest.TestCase):
             candidate = install(root, 'C', 2)
             settings = dict(
                 MODEL_PATH=str(live), EXPERIMENT_ID=str(experiment.experiment_id),
-                EXPERIMENTS_ENABLED=True, COST_AWARE_TREATMENT_ENABLED=True,
+                EXPERIMENTS_ENABLED=True, EXPERIMENT_TREATMENT='cost_aware_rerank',
                 CONTROL_MODEL_VERSION='A', TREATMENT_MODEL_VERSION='B',
             )
             app = create_app(user_lookup=adult_lookup, profile_store=self.store, config=settings,

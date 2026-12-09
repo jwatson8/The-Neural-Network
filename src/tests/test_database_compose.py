@@ -40,12 +40,17 @@ class DatabaseComposeTests(unittest.TestCase):
     def test_api_and_database_workers_are_gated_by_migration_success(self):
         graph = {"database-roll-up": "database-init", "api": "database-init",
                  "daily-model-updater": "database-init", "monitoring-worker": "database-init",
-                 "grafana-database-init": "database-init", "stream-retention": "database-init"}
-        for service, dependency in graph.items():
-            with self.subTest(service=service):
+                 "grafana-database-init": "database-init", "stream-retention": "database-init",
+                 "experiment-sync": "database-init"}
+        # The API also waits for the declared experiment to be synced.
+        graph = list(graph.items()) + [("api", "experiment-sync")]
+        for service, dependency in graph:
+            with self.subTest(service=service, dependency=dependency):
                 self.assertEqual(self.services[service]["depends_on"][dependency]["condition"],
                                  "service_completed_successfully")
         self.assertEqual(self.services["database-init"]["command"], ["python", "-m", "src.database.initialize"])
+        self.assertEqual(self.services["experiment-sync"]["command"], ["python", "-m", "src.experimentation.active", "sync"])
+        self.assertEqual(self.services["experiment-sync"]["restart"], "no")
 
     def test_fixed_data_roll_up_is_an_explicit_bootstrap_operation(self):
         self.assertEqual(self.services["database-roll-up"]["profiles"], ["bootstrap"])

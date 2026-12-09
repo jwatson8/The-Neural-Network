@@ -193,7 +193,7 @@ class WomenBoostServingTests(unittest.TestCase):
 
     def app(self, **config):
         settings = dict(TESTING=True, EXPERIMENTS_ENABLED=True, EXPERIMENT_ID=str(self.experiment.experiment_id),
-                        WOMEN_BOOST_TREATMENT_ENABLED=True, WOMEN_BOOST_PATH=str(self.boost_path))
+                        EXPERIMENT_TREATMENT='women_popularity_boost', WOMEN_BOOST_PATH=str(self.boost_path))
         settings.update(config)
         return create_app(user_lookup=gender_lookup, model=self.model, profile_store=self.store, config=settings)
 
@@ -247,11 +247,14 @@ class WomenBoostServingTests(unittest.TestCase):
         self.assertEqual(ids, [f'movie-{i}' for i in range(20)])
         self.assertIsNone(self.assignment('2001'))
 
-    def test_only_one_treatment_can_be_configured(self):
+    def test_treatment_must_be_known_and_not_combined_with_an_injected_one(self):
         with self.assertRaises(ValueError):
-            self.app(COST_AWARE_TREATMENT_ENABLED=True)
+            self.app(EXPERIMENT_TREATMENT='yes')
         with self.assertRaises(ValueError):
-            self.app(WOMEN_BOOST_TREATMENT_ENABLED='yes')
+            create_app(user_lookup=gender_lookup, model=self.model, profile_store=self.store,
+                       treatment_server=lambda request, decision: None,
+                       config=dict(TESTING=True, EXPERIMENTS_ENABLED=True, EXPERIMENT_ID=str(self.experiment.experiment_id),
+                                   EXPERIMENT_TREATMENT='women_popularity_boost', WOMEN_BOOST_PATH=str(self.boost_path)))
 
 
 if __name__ == '__main__':

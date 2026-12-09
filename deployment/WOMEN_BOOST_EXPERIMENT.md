@@ -1,8 +1,9 @@
 # Women's popularity boost experiment
 
-Replaces the cost-aware experiment with an A/B test of a popularity fallback tuned
+Replaces the cost-aware experiment, automatically on deploy, with an A/B test of a popularity fallback tuned
 for women. Code: `src/experimentation/women_boost.py`,
-`src/service/women_boost_treatment.py`; tests: `src/tests/test_women_boost.py`.
+`src/service/women_boost_treatment.py`, `src/experimentation/active.py`; tests:
+`src/tests/test_women_boost.py`, `src/tests/test_experiment_sync.py`.
 
 ## Why
 
@@ -45,97 +46,68 @@ today's 20 movies and raises women's 7+ ratings on the list by about 14%. That
 estimate is in-sample and shaped by the current list being shown; the experiment
 is the real test.
 
-## Switch over on the VM
+## How the switch happens
 
-Work from `/home/the-neural-network`. `.env` needs `sudo`. Do these after the code
-containing this feature is merged and deployed.
+The experiment to run is declared in `deployment/experiment.json`. On every deploy,
+the one-shot `experiment-sync` compose job (`python -m src.experimentation.active sync`)
+runs before the API starts and:
 
-```sh
-export DEPLOY_TAG="$(cat state/deployed-commit.txt)"
-py() {
-  sudo DEPLOY_TAG="$DEPLOY_TAG" docker compose -p the-neural-network --profile live \
-    run --rm --no-deps -T --pull never cold-start-worker python "$@"
-}
-psql_db() {
-  docker exec -i the-neural-network-database-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -P pager=off'
-}
-```
+1. ends every other running or paused experiment (cost-aware, this time) by marking
+   it `completed`, and appends its final report. If the report fails, a warning is
+   logged and the switch continues; regenerate it with `report_cli --persist`.
+2. creates `women-popularity-boost` (running from now, all eligible women, half in
+   each arm) for the pinned model, or leaves it unchanged if it already exists, so
+   redeploys are safe.
 
-**1. Find the running experiment and its model version.**
+The API then serves the experiment of that name. There is no `EXPERIMENT_ID` or
+per-treatment flag in `.env` any more. The job stops the deploy, before ending
+anything, if the model pins are missing or differ, or if an experiment of the same
+name exists with different settings (declare a new name for a changed experiment).
 
-```sh
-psql_db <<'SQL'
-SELECT experiment_id, name, status, starts_at, control_version, treatment_policy
-FROM experiments ORDER BY created_at;
-SQL
-sudo grep -E '^(EXPERIMENTS_ENABLED|EXPERIMENT_ID|COST_AWARE_TREATMENT_ENABLED|CONTROL_MODEL_VERSION|TREATMENT_MODEL_VERSION)=' .env
-export OLD_ID=<cost-aware experiment_id>
-export OLD_START=<its starts_at, e.g. 2026-11-19T00:00:00Z>
-export MODEL=<CONTROL_MODEL_VERSION from .env>
-```
+To switch experiments later, change `deployment/experiment.json` in a PR and deploy.
+`{"name": null}` ends every experiment and starts none. `EXPERIMENTS_ENABLED=false`
+in `.env` is the emergency off switch: the job then does nothing and the API serves
+Control.
 
-Both arms must use the same model: `TREATMENT_MODEL_VERSION` must equal
-`CONTROL_MODEL_VERSION`. If it doesn't, set it to match in step 4.
+## Deploying on the VM
 
-**2. End the cost-aware experiment and save its final report.** Completing it stops
-its Treatment immediately; until step 4, everyone gets normal Control serving.
+Work from `/home/the-neural-network`. `.env` needs `sudo`.
 
-```sh
-py - <<PY
-from datetime import UTC, datetime
-from uuid import UUID
-from src.database.interactions import experiments
-from src.database.schemas import ExperimentLifecycleUpdate
-row = experiments.transition(ExperimentLifecycleUpdate(
-    experiment_id=UUID("$OLD_ID"), status="completed", occurred_at=datetime.now(UTC)))
-print(row.name, row.status)
-PY
-py -m src.experimentation.report_cli --experiment-id "$OLD_ID" \
-  --start "$OLD_START" --end "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --persist --json \
-  > ~/cost_aware_final_report.json
-head -c 400 ~/cost_aware_final_report.json
-```
-
-**3. Create the women's boost experiment.** All eligible women are enrolled, half
-in each arm.
-
-```sh
-py - <<PY
-from datetime import UTC, datetime
-from src.database.interactions import experiments
-from src.database.schemas import ExperimentCreate
-from src.experimentation.women_boost import POLICY, WomenBoostConfig, load_scores, treatment_version
-row = experiments.create(ExperimentCreate(
-    name="women-popularity-boost", status="running", starts_at=datetime.now(UTC),
-    control_policy="legacy+age_filter_v1", control_version="$MODEL",
-    treatment_policy=POLICY,
-    treatment_version=treatment_version("$MODEL", WomenBoostConfig(), load_scores()),
-    traffic_allocation="1", treatment_allocation="0.5"))
-print("EXPERIMENT_ID", row.experiment_id)
-PY
-```
-
-**4. Point the API at it.** Edit `.env` with `sudo` so it contains:
+**1. Before deploying, check `.env` once.** It needs:
 
 ```
 EXPERIMENTS_ENABLED=true
-EXPERIMENT_ID=<id printed in step 3>
-COST_AWARE_TREATMENT_ENABLED=false
-WOMEN_BOOST_TREATMENT_ENABLED=true
-CONTROL_MODEL_VERSION=<MODEL>
-TREATMENT_MODEL_VERSION=<MODEL>
+CONTROL_MODEL_VERSION=<model version>
+TREATMENT_MODEL_VERSION=<the same model version>
 ```
 
-Then restart the API only:
-
 ```sh
-sudo DEPLOY_TAG="$DEPLOY_TAG" docker compose -p the-neural-network --profile live up -d --no-deps api
+sudo grep -E '^(EXPERIMENTS_ENABLED|CONTROL_MODEL_VERSION|TREATMENT_MODEL_VERSION)=' .env
 ```
 
-**5. Verify** after a few minutes of traffic:
+Both arms must serve the same model, so the two versions must be equal. The old
+`EXPERIMENT_ID` and `COST_AWARE_TREATMENT_ENABLED` lines are now ignored; delete them
+if you like.
+
+**2. Deploy as usual.** Then read what the sync did:
 
 ```sh
+export DEPLOY_TAG="$(cat state/deployed-commit.txt)"
+sudo DEPLOY_TAG="$DEPLOY_TAG" docker compose -p the-neural-network --profile live logs experiment-sync
+```
+
+Expect `"ended": ["<cost-aware name>"]`, `"reports_failed": []` and
+`"action": "created"`. A later deploy prints `"action": "unchanged"`. If the job
+failed, its last line says why, and the API was not restarted.
+
+**3. Verify** after a few minutes of traffic:
+
+```sh
+psql_db() {
+  docker exec -i the-neural-network-database-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -P pager=off'
+}
 psql_db <<'SQL'
+SELECT name, status, starts_at, ends_at, treatment_policy FROM experiments ORDER BY created_at;
 SELECT model_route, count(*) AS serves, count(experiment_assignment_id) AS exposures
 FROM recommendation_serves WHERE served_at > now() - interval '10 minutes'
 GROUP BY 1 ORDER BY 2 DESC;
@@ -145,16 +117,12 @@ GROUP BY 1, 2;
 SQL
 ```
 
-Expect `women_boost:popularity_fallback` serves with exposures, no `cost_aware:`
-routes, and assignments only for gender `F`, split about evenly. If there are no
-`women_boost:` serves, check the API logs for `experiment_treatment_failed`:
-`RerankingUnavailable` there is expected for women on LLM/SVD routes, but if every
-treatment request fails, the version in the experiment row does not match the
-running model pin.
-
-To stop the test at any time: set `WOMEN_BOOST_TREATMENT_ENABLED=false` (or
-`EXPERIMENTS_ENABLED=false`) and restart the API, or mark the experiment `paused`
-or `completed` as in step 2.
+Expect cost-aware `completed`, `women-popularity-boost` `running`,
+`women_boost:popularity_fallback` serves with exposures, no `cost_aware:` routes, and
+assignments only for gender `F`, split about evenly. `experiment_treatment_failed`
+warnings with `RerankingUnavailable` in the API logs are expected for women on the
+LLM/SVD routes; if *every* treatment request fails, the experiment's model version
+does not match the running model pin.
 
 ## Analysis
 

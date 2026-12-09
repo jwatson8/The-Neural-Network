@@ -61,7 +61,7 @@ class CostAwareServingTests(unittest.TestCase):
 
     def app(self, **config):
         settings = dict(TESTING=True, EXPERIMENTS_ENABLED=True,
-                        EXPERIMENT_ID=str(self.experiment.experiment_id), COST_AWARE_TREATMENT_ENABLED=True)
+                        EXPERIMENT_ID=str(self.experiment.experiment_id), EXPERIMENT_TREATMENT='cost_aware_rerank')
         settings.update(config)
         return create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, config=settings)
 
@@ -206,11 +206,11 @@ class CostAwareServingTests(unittest.TestCase):
 
     def test_disabled_adapter_and_control_remain_unaffected(self):
         for user, settings in (('2007', {'EXPERIMENTS_ENABLED': False}),
-                               ('2008', {'COST_AWARE_TREATMENT_ENABLED': False})):
+                               ('2008', {'EXPERIMENT_TREATMENT': None})):
             app = create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, config=dict(TESTING=True,
                 EXPERIMENTS_ENABLED=settings.get('EXPERIMENTS_ENABLED', True),
                 EXPERIMENT_ID=str(self.experiment.experiment_id),
-                COST_AWARE_TREATMENT_ENABLED=settings.get('COST_AWARE_TREATMENT_ENABLED', True)))
+                EXPERIMENT_TREATMENT=settings.get('EXPERIMENT_TREATMENT', 'cost_aware_rerank')))
             with patch('src.database.interactions.movies.get_license_costs', side_effect=AssertionError('no ranking lookup')):
                 ids, record = self.serve(user, app)
             self.assertEqual(ids[0], 'movie-0')
@@ -271,9 +271,9 @@ class CostAwareServingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_app(user_lookup=adult_lookup, model=self.model, profile_store=self.store, treatment_server=Mock(), config={
                 'EXPERIMENTS_ENABLED': True, 'EXPERIMENT_ID': str(self.experiment.experiment_id),
-                'COST_AWARE_TREATMENT_ENABLED': True})
+                'EXPERIMENT_TREATMENT': 'cost_aware_rerank'})
         with self.assertRaises(ValueError):
-            self.app(COST_AWARE_TREATMENT_ENABLED='true')
+            self.app(EXPERIMENT_TREATMENT='true')
         with self.assertRaises(ValueError):
             self.app(COST_AWARE_WEIGHT='NaN')
 
