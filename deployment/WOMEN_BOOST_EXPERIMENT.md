@@ -20,6 +20,15 @@ good = rating 7–10) found that only `popularity_fallback` treats women worse:
 a frozen popularity vector from the course starter data (1,050 users, 86% men,
 early 2025) and is never updated.
 
+## Who is in the experiment
+
+Only women (stored gender `F`) can be enrolled. A fixed, hashed **20% of women**
+are enrolled the first time they request recommendations after the experiment
+starts (`traffic_allocation: "0.2"`), and those are split in half
+(`treatment_allocation: "0.5"`): **10% of women in Treatment, 10% in Control**.
+The other 80% of women, all men and all users with no gender are not enrolled and
+get today's list. Assignments are sticky: a woman keeps her arm on every request.
+
 ## What the Treatment does
 
 For **women** in the Treatment arm whose request lands on the **popularity
@@ -28,9 +37,10 @@ the age filter and history exclusions) and reorders them by
 
     score = popularity + 0.2 * ln(movie's share of all 7+ ratings given by women)
 
-then serves the top 20. Everyone else is untouched: men and users with no gender are
-not enrolled, and women whose request uses the LLM or SVD route get the normal list
-(the assignment is kept for intention-to-treat, with no exposure on that serve).
+then serves the top 20 (route `women_boost:popularity_fallback`). Treatment women
+whose request uses the LLM or SVD route get the normal list, recorded as a fulfilled
+Treatment serve with route `women_boost_passthrough:<route>`, so both arms record
+an exposure on every serve. Everyone else is untouched.
 Nothing is retrained; the boost scores are a static file.
 
 The boost file `src/experimentation/data/women_popularity_boost.json` holds only
@@ -55,8 +65,8 @@ runs before the API starts and:
 1. ends every other running or paused experiment (cost-aware, this time) by marking
    it `completed`, and appends its final report. If the report fails, a warning is
    logged and the switch continues; regenerate it with `report_cli --persist`.
-2. creates `women-popularity-boost` (running from now, all eligible women, half in
-   each arm) for the pinned model, or leaves it unchanged if it already exists, so
+2. creates `women-popularity-boost` (running from now, 20% of women enrolled, half
+   in each arm) for the pinned model, or leaves it unchanged if it already exists, so
    redeploys are safe.
 
 The API then serves the experiment of that name. There is no `EXPERIMENT_ID` or
@@ -118,15 +128,17 @@ SQL
 ```
 
 Expect cost-aware `completed`, `women-popularity-boost` `running`,
-`women_boost:popularity_fallback` serves with exposures, no `cost_aware:` routes, and
-assignments only for gender `F`, split about evenly. `experiment_treatment_failed`
-warnings with `RerankingUnavailable` in the API logs are expected for women on the
-LLM/SVD routes; if *every* treatment request fails, the experiment's model version
-does not match the running model pin.
+`women_boost:popularity_fallback` and `women_boost_passthrough:llm_content` serves
+with exposures, no `cost_aware:` routes, and assignments only for gender `F`, split
+about evenly between arms and growing toward about 20% of active women.
+`experiment_treatment_failed` warnings in the API logs mean a real failure; if
+*every* treatment request fails, the experiment's model version does not match the
+running model pin.
 
 ## Analysis
 
 Compare women's precision@20, recall@20, bad@20 and watched@20 between arms on
-popularity-fallback serves, using the same definitions and query shape as the
+popularity-fallback serves (Control `popularity_fallback`, Treatment
+`women_boost:popularity_fallback`, both with an exposure), using the same definitions and query shape as the
 audit (`~/gender_eval.sql` on the VM), grouped by
 `experiment_assignments.variant` instead of model. Men's numbers should not change.

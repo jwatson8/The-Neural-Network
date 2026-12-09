@@ -361,8 +361,10 @@ def create_app(
                 request_router = RecommendationRouter(CostAwareTreatmentServer.for_model(
                     treatment, store, cost_config, certifications))
             elif women_config is not None:
+                # Women on LLM/SVD routes get the normal list as a fulfilled Treatment.
                 request_router = RecommendationRouter(WomenBoostTreatmentServer.for_model(
-                    treatment, store, women_config, women_scores, certifications))
+                    treatment, store, women_config, women_scores, certifications,
+                    passthrough=lambda: serve_control(treatment)))
             elif treatment_server is not None and 'treatment' in snapshot.pins:
                 def serve_pinned_treatment(request, assignment):
                     result = treatment_server(request, assignment)

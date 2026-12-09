@@ -228,7 +228,9 @@ missing-price rules, injection contract, diagnostic command and limitations.
 `experimentation/data/women_popularity_boost.json`. It serves when the declared
 experiment's treatment is `women_popularity_boost` (it cannot be combined with an
 injected Treatment). While enabled, only users whose stored gender is `F` are eligible; men and unknown
-gender are never enrolled. Women on LLM or SVD routes get Control output with no
-exposure. `experiment-sync` records the Treatment version, the same value as
+gender are never enrolled; `deployment/experiment.json` enrolls 20% of women, half
+in each arm. Treatment women on LLM or SVD routes get the normal list as a fulfilled
+Treatment serve (route `women_boost_passthrough:<route>`), so both arms record
+exposures on every route. `experiment-sync` records the Treatment version, the same value as
 `python -m src.experimentation.women_boost version --model-version <MODEL>`.
 See [the runbook](../../deployment/WOMEN_BOOST_EXPERIMENT.md) for the switch-over.

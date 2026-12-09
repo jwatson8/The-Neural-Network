@@ -25,7 +25,7 @@ from src.experimentation.women_boost import (
     POLICY, BoostScores, WomenBoostConfig, build_scores, load_scores, rerank, treatment_version,
 )
 from src.service.api import create_app
-from src.service.experiment_routing import ServingRequest
+from src.service.experiment_routing import ServingRequest, ServingResult
 from src.service.recommendation_candidates import CandidatePool, LoadedModelCandidates
 from src.service.store import ProfileStore
 from src.service.women_boost_treatment import WomenBoostTreatmentServer
@@ -156,6 +156,30 @@ class TreatmentServerTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(RerankingUnavailable):
                 srv(request, assignment)
 
+    def passthrough_server(self, normal_route, version='model-v1', sha=None):
+        normal = ServingResult(tuple(f'n{i}' for i in range(20)), version, normal_route, 'legacy+age_filter_v1',
+                               fulfilled=True, model_sha256=sha)
+        pool = CandidatePool(tuple(ScoredCandidate(f'm{i}', 1 - i / 100) for i in range(30)), 'popularity_fallback')
+        return WomenBoostTreatmentServer(lambda request, limit: pool, 'model-v1', WomenBoostConfig('1', 20),
+                                         boost_of({'m15': 10.0}), passthrough=lambda: normal)
+
+    def test_woman_on_personalized_route_gets_normal_list_as_fulfilled_treatment(self):
+        server = self.passthrough_server('llm_content')
+        result = server(self.request(), decision(version=server.policy_version))
+        self.assertEqual(result.recommendations, tuple(f'n{i}' for i in range(20)))
+        self.assertEqual((result.model_route, result.underlying_route, result.policy, result.fulfilled),
+                         ('women_boost_passthrough:llm_content', 'llm_content', POLICY, True))
+        self.assertEqual(result.policy_version, server.policy_version)
+
+    def test_passthrough_still_boosts_popularity_and_declines_others(self):
+        server = self.passthrough_server('popularity_fallback')
+        result = server(self.request(), decision(version=server.policy_version))
+        self.assertEqual((result.recommendations[0], result.model_route), ('m15', 'women_boost:popularity_fallback'))
+        for name, srv, request in (('man', server, self.request('M')),
+                                   ('other model', self.passthrough_server('llm_content', version='model-v2'), self.request())):
+            with self.subTest(name), self.assertRaises(RerankingUnavailable):
+                srv(request, decision(version=srv.policy_version))
+
 
 GENDERS = {'2001': 'F', '2002': 'M', '2003': None, '2004': 'F'}
 
@@ -235,12 +259,17 @@ class WomenBoostServingTests(unittest.TestCase):
         self.assertEqual(record.model_route, 'women_boost:popularity_fallback')
         self.assertEqual(ids[0], 'movie-40')
 
-    def test_woman_on_personalized_route_keeps_control_without_exposure(self):
+    def test_woman_on_personalized_route_gets_normal_list_with_exposure(self):
         self.store.save_profile('2004', 'action', 'drama')
-        _, record = self.serve('2004')
-        self.assertEqual(record.model_route, 'llm_content')
-        self.assertIsNone(record.experiment_assignment_id)
-        self.assertEqual(self.assignment('2004').variant, 'treatment')  # Kept for intention-to-treat.
+        with self.assertNoLogs('src.service.experiment_routing', 'WARNING'):  # Not a treatment failure.
+            ids, record = self.serve('2004')
+        self.assertEqual(record.model_route, 'women_boost_passthrough:llm_content')
+        self.assertEqual(record.experiment_assignment_id, self.assignment('2004').assignment_id)
+        # Same list as Control serves the same profile.
+        self.store.save_profile('2007', 'action', 'drama')
+        control_ids, control_record = self.serve('2007', self.app(EXPERIMENTS_ENABLED=False))
+        self.assertEqual(control_record.model_route, 'llm_content')
+        self.assertEqual(ids, control_ids)
 
     def test_disabled_flag_serves_control_to_everyone(self):
         ids, record = self.serve('2001', self.app(EXPERIMENTS_ENABLED=False))
