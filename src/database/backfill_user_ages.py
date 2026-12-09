@@ -1,7 +1,8 @@
-"""Fill historical NULL user ages from the course bulk User API.
+"""Fill historical user records (age and descriptive fields) from the course bulk User API.
 
 Contract verified against the course API on 2026-12-02: GET /user/1,2,3 returns
-a JSON array of user objects with integer user_id and age fields. If any
+a JSON array of user objects with integer user_id and age fields, plus
+occupation, gender, self_description_likes and self_description_dislikes. If any
 requested ID is unknown, the whole request fails with HTTP 400
 {"message": "user not found"}. The API knew IDs 1..992619 with no gaps.
 
@@ -11,8 +12,10 @@ single-ID requests (about 31, paced like any other request), unless
 Only canonical numeric IDs (no sign, no leading zero) up to that maximum are
 looked up; other users table IDs are junk stubs and are skipped without a
 request. A page that fails with "user not found" is split in halves until the
-unknown IDs are isolated and counted as missing users. Absent, null and invalid
-ages leave the database NULL. Verification samples at most 20 candidates and
+unknown IDs are isolated and counted as missing users. Candidates are users with
+no age or with none of the descriptive fields, i.e. never stored from the API.
+Each column is written only while it is NULL; absent, null and invalid values
+leave it NULL. Verification samples at most 20 candidates and
 never writes. By default, requests are sequential and unpaced, with two retries
 on transient failures. Retry waits are capped at 30 seconds, including
 Retry-After.
@@ -27,7 +30,7 @@ import re
 import socket
 import time
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field as dataclass_field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.client import IncompleteRead, RemoteDisconnected
@@ -79,6 +82,8 @@ class BulkAges:
     missing_or_invalid_ages: int
     missing_users: int
     invalid_ages: int = 0
+    details: dict[str, dict[str, str]] = dataclass_field(default_factory=dict)
+    invalid_details: int = 0
 
 
 @dataclass
@@ -89,6 +94,10 @@ class BackfillStats:
     api_retry_attempts: int = 0
     api_request_seconds: float = 0.0
     ages_retrieved: int = 0
+    details_retrieved: dict[str, int] = dataclass_field(
+        default_factory=lambda: dict.fromkeys(users.DETAIL_FIELDS, 0)
+    )
+    invalid_details: int = 0
     rows_updated: int = 0
     missing_or_invalid_ages: int = 0
     invalid_ages: int = 0
@@ -148,8 +157,10 @@ def _map_bulk_response(payload: object, requested: set[str]) -> BulkAges:
         raise BulkResponseError("users array contains more records than requested")
 
     ages = {}
+    details = {}
     seen = set()
     invalid = 0
+    invalid_details = 0
     for record in records:
         if not isinstance(record, dict):
             raise BulkResponseError("invalid user record")
@@ -168,15 +179,20 @@ def _map_bulk_response(payload: object, requested: set[str]) -> BulkAges:
             ages[user_id] = age
         elif raw_age is not None:
             invalid += 1
+        record_details, bad = users.clean_details(record)
+        if record_details:
+            details[user_id] = record_details
+        invalid_details += bad
 
-    return BulkAges(ages, len(seen) - len(ages), len(requested) - len(seen), invalid)
+    return BulkAges(ages, len(seen) - len(ages), len(requested) - len(seen), invalid,
+                    details, invalid_details)
 
 
 def fetch_bulk_ages(
     user_ids: Sequence[str], *, url_template: str, bearer_token: str | None = None,
     timeout: float = DEFAULT_API_TIMEOUT,
 ) -> BulkAges:
-    """Fetch ages using the isolated bulk request and response contract."""
+    """Fetch ages and descriptive fields using the isolated bulk request and response contract."""
     if isinstance(user_ids, str) or not 1 <= len(user_ids) <= users.MAX_AGE_BATCH_SIZE:
         raise ValueError("bulk lookup requires between 1 and 200 IDs")
     if any(not isinstance(user_id, str) or not CANONICAL_USER_ID.fullmatch(user_id)
@@ -313,6 +329,8 @@ class _BulkLookup:
             left.missing_or_invalid_ages + right.missing_or_invalid_ages,
             left.missing_users + right.missing_users,
             left.invalid_ages + right.invalid_ages,
+            {**left.details, **right.details},
+            left.invalid_details + right.invalid_details,
         )
 
 
@@ -344,7 +362,7 @@ def run_backfill(
     api_retries: int = DEFAULT_API_RETRIES, max_requests_per_second: float | None = None,
     max_user_id: int | None = None,
 ) -> BackfillStats:
-    """Scan historical candidates and fill ages when explicitly authorized."""
+    """Scan historical candidates and fill user records when explicitly authorized."""
     if type(batch_size) is not int or not 1 <= batch_size <= users.MAX_AGE_BATCH_SIZE:
         raise ValueError("batch size must be between 1 and 200")
     if limit is not None and (type(limit) is not int or limit < 1):
@@ -388,7 +406,7 @@ def run_backfill(
         while limit is None or stats.candidates_scanned < limit:
             stage = "candidate_read"
             size = batch_size if limit is None else min(batch_size, limit - stats.candidates_scanned)
-            page = users.list_missing_age_ids(cutoff=cutoff, after=after, limit=size)
+            page = users.list_unfetched_ids(cutoff=cutoff, after=after, limit=size)
             if not page:
                 break
 
@@ -405,6 +423,10 @@ def run_backfill(
                 stage = "api_lookup"
                 result = lookup.fetch_split(eligible, stats)
                 stats.ages_retrieved += len(result.ages)
+                for record in result.details.values():
+                    for name in record:
+                        stats.details_retrieved[name] += 1
+                stats.invalid_details += result.invalid_details
                 stats.missing_or_invalid_ages += result.missing_or_invalid_ages
                 stats.invalid_ages += result.invalid_ages
                 stats.missing_users += result.missing_users
@@ -414,9 +436,9 @@ def run_backfill(
 
                 if apply:
                     stage = "database_write"
-                    updated = users.fill_missing_ages(result.ages)
+                    updated = users.fill_missing_details(result.ages, result.details)
                     stats.rows_updated += updated
-                    stats.updates_skipped += len(result.ages) - updated
+                    stats.updates_skipped += len(result.ages.keys() | result.details.keys()) - updated
 
             after = page[-1]
             stats.candidates_processed += len(page)
@@ -440,7 +462,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Preview candidates without API calls.")
-    mode.add_argument("--apply", action="store_true", help="Fetch and write missing ages.")
+    mode.add_argument("--apply", action="store_true",
+                      help="Fetch and write missing ages and descriptive fields.")
     mode.add_argument("--verify-api", action="store_true",
                       help="Verify the bulk contract on at most 20 candidates without writes.")
     parser.add_argument("--batch-size", type=int, default=users.MAX_AGE_BATCH_SIZE)
@@ -467,7 +490,7 @@ def main() -> int:
         parser.error(str(error))
     if args.verify_api and args.limit is not None and args.limit > MAX_VERIFY_CANDIDATES:
         parser.error("--verify-api supports at most 20 candidates")
-    # The shared engine can echo SQL with bound user IDs and ages.
+    # The shared engine can echo SQL with bound user IDs, ages and descriptions.
     if os.getenv("DATABASE_ECHO", "false").lower() == "true":
         parser.error("disable DATABASE_ECHO before running the backfill")
 

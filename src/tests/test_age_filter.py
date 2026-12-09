@@ -168,11 +168,12 @@ class ResolveAgeTests(DatabaseTestCase):
         get.assert_not_called()
         self.assertEqual(result.age, 30)
 
-    def test_invalid_descriptive_field_still_saves_age(self):
+    def test_invalid_descriptive_field_still_saves_age_and_other_fields(self):
         users.create(user_id='3002')
-        resolve_age('3002', lookup=Mock(return_value={'age': 40, 'gender': 'x' * 51}))
+        resolve_age('3002', lookup=Mock(return_value={'age': 40, 'gender': 'x' * 51,
+                                                      'occupation': 'nurse'}))
         saved = users.get('3002')
-        self.assertEqual((saved.age, saved.gender), (40, None))
+        self.assertEqual((saved.age, saved.gender, saved.occupation), (40, None, 'nurse'))
 
     def test_failures_return_unknown_age(self):
         users.create(user_id='3005')
