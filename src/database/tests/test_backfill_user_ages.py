@@ -177,7 +177,7 @@ def test_dry_run_and_default_preview_do_not_call_api_or_write(database, monkeypa
     request = Mock()
     update = Mock()
     monkeypatch.setattr(backfill, "urlopen", request)
-    monkeypatch.setattr(users, "fill_missing_ages", update)
+    monkeypatch.setattr(users, "fill_missing_details", update)
     assert backfill.run_backfill(batch_size=2).candidates_scanned == 2
     assert backfill.run_backfill(batch_size=2, limit=3).candidates_scanned == 3
     request.assert_not_called()
@@ -234,7 +234,7 @@ def test_probe_fails_when_api_does_not_know_user_one(database, monkeypatch):
     seed("5")
     fake_api(monkeypatch, 0)
     write = Mock()
-    monkeypatch.setattr(users, "fill_missing_ages", write)
+    monkeypatch.setattr(users, "fill_missing_details", write)
     with pytest.raises(backfill.BulkResponseError, match="user 1"):
         backfill.run_backfill(**{**APPLY, "max_user_id": None})
     write.assert_not_called()
@@ -242,7 +242,8 @@ def test_probe_fails_when_api_does_not_know_user_one(database, monkeypatch):
 
 def test_junk_ids_are_skipped_without_requests(database, monkeypatch):
     seed("1", "abc", "007", "2000", "2", "78 8633")
-    request = mock_response(monkeypatch, [{"user_id": 1, "age": 30}, {"user_id": 2, "age": 40}])
+    request = mock_response(monkeypatch, [{"user_id": 1, "age": 30, "gender": "F"},
+                                          {"user_id": 2, "age": 40, "gender": "M"}])
     stats = backfill.run_backfill(**APPLY)
     request.assert_called_once()
     assert request.call_args.args[0].full_url.endswith("ids=1,2")
@@ -332,17 +333,18 @@ def test_systemic_response_error_stops_without_partial_update(database, monkeypa
 
 def test_write_failure_stops_after_committed_page_and_rerun_is_safe(database, monkeypatch):
     seed("1", "2", "3")
-    fetch = Mock(side_effect=lambda page, **kwargs: backfill.BulkAges({page[0]: 25}, 0, 0))
+    fetch = Mock(side_effect=lambda page, **kwargs: backfill.BulkAges(
+        {page[0]: 25}, 0, 0, details={page[0]: {"gender": "F"}}))
     monkeypatch.setattr(backfill, "fetch_bulk_ages", fetch)
-    fill = users.fill_missing_ages
+    fill = users.fill_missing_details
 
-    def write(ages):
+    def write(ages, details):
         if "1" in ages:
-            return fill(ages)
+            return fill(ages, details)
         raise RuntimeError("write failure")
 
     with monkeypatch.context() as failing:
-        failing.setattr(users, "fill_missing_ages", write)
+        failing.setattr(users, "fill_missing_details", write)
         with pytest.raises(RuntimeError, match="write failure"):
             backfill.run_backfill(batch_size=1, **APPLY)
 
@@ -360,7 +362,7 @@ def test_write_failure_stops_after_committed_page_and_rerun_is_safe(database, mo
 ])
 def test_cli_requires_contract_confirmation_and_valid_max_id_before_access(monkeypatch, argv):
     read = Mock()
-    monkeypatch.setattr(users, "list_missing_age_ids", read)
+    monkeypatch.setattr(users, "list_unfetched_ids", read)
     monkeypatch.setenv("USER_LOOKUP_URL_TEMPLATE", URL_TEMPLATE)
     monkeypatch.setattr("sys.argv", ["backfill_user_ages", *argv])
     with pytest.raises(SystemExit) as error:
@@ -476,7 +478,7 @@ def test_verify_api_cli_reports_counts_and_does_not_write(database, monkeypatch,
     monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api", "--limit", "2",
                                      "--max-user-id", "9999999"])
     write = Mock()
-    monkeypatch.setattr(users, "fill_missing_ages", write)
+    monkeypatch.setattr(users, "fill_missing_details", write)
     with caplog.at_level("INFO"):
         assert backfill.main() == 0
     write.assert_not_called()
@@ -496,7 +498,7 @@ def test_verify_api_malformed_response_diagnostics_are_sanitized(database, monke
     monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api",
                                      "--max-user-id", "9999999"])
     write = Mock()
-    monkeypatch.setattr(users, "fill_missing_ages", write)
+    monkeypatch.setattr(users, "fill_missing_details", write)
     with caplog.at_level("INFO"):
         assert backfill.main() == 1
     request.assert_called_once()
@@ -526,3 +528,108 @@ def test_age_validation_rejects_float_and_accepts_decimal_string(monkeypatch):
     result = backfill.fetch_bulk_ages(["1", "2", "3"], url_template=URL_TEMPLATE)
     assert result.ages == {"1": 1}
     assert result.invalid_ages == 2
+
+
+DETAILS = {"occupation": "writer", "gender": "F",
+           "self_description_likes": "space", "self_description_dislikes": "gore"}
+
+
+def test_clean_details_checks_each_field_on_its_own():
+    record = {"user_id": 1, "age": 30, "occupation": "x" * 256, "gender": "F",
+              "self_description_likes": "nul\x00char", "self_description_dislikes": 7,
+              "unrelated": "ignored"}
+    assert users.clean_details(record) == ({"gender": "F"}, 3)
+    assert users.clean_details({"gender": None, "occupation": ""}) == ({"occupation": ""}, 0)
+    assert users.clean_details(DETAILS) == (DETAILS, 0)
+
+
+def test_unfetched_selection_skips_users_with_any_stored_detail(database):
+    seed("no-age")
+    users.create(user_id="age-only", age=30, first_seen=CUTOFF)
+    users.create(user_id="partial", age=30, gender="M", first_seen=CUTOFF)
+    users.create(user_id="details-no-age", gender="M", first_seen=CUTOFF)
+    users.create(user_id="complete", age=30, first_seen=CUTOFF, **DETAILS)
+    assert users.list_unfetched_ids(cutoff=CUTOFF) == ["age-only", "details-no-age", "no-age"]
+    assert users.list_unfetched_ids(cutoff=CUTOFF, after="age-only", limit=1) == ["details-no-age"]
+
+
+def test_detail_fill_only_writes_null_columns(database):
+    users.create(user_id="a", age=50, gender="M", first_seen=CUTOFF)
+    seed("b")
+    users.create(user_id="c", age=40, first_seen=CUTOFF, **DETAILS)
+    changed = users.fill_missing_details(
+        {"a": 20, "b": 21, "c": 22},
+        {"a": DETAILS, "b": {"gender": "F"}, "c": {"occupation": "other"}, "absent": DETAILS},
+    )
+    assert changed == 2  # c had nothing NULL to fill; absent has no row.
+    a, b, c = users.get("a"), users.get("b"), users.get("c")
+    assert (a.age, a.gender, a.occupation, a.self_description_likes) == (50, "M", "writer", "space")
+    assert (b.age, b.gender, b.occupation) == (21, "F", None)
+    assert (c.age, c.occupation) == (40, "writer")
+    assert users.fill_missing_details({"a": 1}, {"a": DETAILS}) == 0
+
+
+@pytest.mark.parametrize("details", [
+    {"a": {"gender": "x" * 51}}, {"a": {"gender": 5}}, {"a": {"unknown": "x"}},
+    {"a": {"occupation": "nul\x00"}}, {str(i): {"gender": "F"} for i in range(201)},
+])
+def test_detail_fill_rejects_invalid_batch_before_any_write(database, details):
+    seed("a")
+    with pytest.raises(ValueError):
+        users.fill_missing_details({"a": 25}, details)
+    assert users.get("a").age is None
+
+
+def test_bulk_response_carries_valid_details(monkeypatch):
+    mock_response(monkeypatch, [
+        {"user_id": 1, "age": 30, **DETAILS},
+        {"user_id": 2, "age": 31, "gender": "x" * 51, "occupation": "nurse"},
+        {"user_id": 3, "age": 32},
+    ])
+    result = backfill.fetch_bulk_ages(["1", "2", "3"], url_template=URL_TEMPLATE)
+    assert result.ages == {"1": 30, "2": 31, "3": 32}
+    assert result.details == {"1": DETAILS, "2": {"occupation": "nurse"}}
+    assert result.invalid_details == 1
+
+
+def test_backfill_fills_details_for_users_that_already_have_an_age(database, monkeypatch):
+    users.create(user_id="1", age=50, first_seen=CUTOFF)  # Age from the earlier age-only run.
+    users.create(user_id="2", age=60, gender="M", first_seen=CUTOFF)  # Stored by serving.
+    seed("3")
+    calls = []
+
+    def request(http_request, timeout):
+        ids = http_request.full_url.split("ids=", 1)[1].split(",")
+        calls.append(ids)
+        return BytesIO(json.dumps([{"user_id": int(i), "age": 20, **DETAILS} for i in ids]).encode())
+
+    monkeypatch.setattr(backfill, "urlopen", request)
+    stats = backfill.run_backfill(**APPLY)
+    assert calls == [["1", "3"]]
+    assert stats.rows_updated == 2 and stats.updates_skipped == 0
+    assert stats.details_retrieved == dict.fromkeys(users.DETAIL_FIELDS, 2)
+    first, third = users.get("1"), users.get("3")
+    assert (first.age, first.gender, first.self_description_dislikes) == (50, "F", "gore")
+    assert (third.age, third.occupation) == (20, "writer")
+    assert users.get("2").occupation is None
+    assert backfill.run_backfill(**APPLY).candidates_scanned == 0
+
+
+def test_verify_api_reports_detail_counts_without_values(database, monkeypatch, caplog):
+    seed("4242001", "4242002")
+    mock_response(monkeypatch, [
+        {"user_id": 4242001, "age": 30, "gender": "private-gender", "occupation": "x" * 300},
+        {"user_id": 4242002, "age": 31, "self_description_likes": "private-likes"},
+    ])
+    monkeypatch.setenv("USER_BULK_LOOKUP_URL_TEMPLATE", URL_TEMPLATE)
+    monkeypatch.setattr("sys.argv", ["backfill_user_ages", "--verify-api",
+                                     "--max-user-id", "9999999"])
+    write = Mock()
+    monkeypatch.setattr(users, "fill_missing_details", write)
+    with caplog.at_level("INFO"):
+        assert backfill.main() == 0
+    write.assert_not_called()
+    assert ('"details_retrieved": {"occupation": 0, "gender": 1, '
+            '"self_description_likes": 1, "self_description_dislikes": 0}') in caplog.text
+    assert '"invalid_details": 1' in caplog.text
+    assert "private-" not in caplog.text and "4242" not in caplog.text

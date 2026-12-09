@@ -11,16 +11,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from pydantic import ValidationError
-
 from src.database.interactions import users
-from src.database.schemas import UserUpdate
 
 LOGGER = logging.getLogger(__name__)
 
 MAX_CHUNK = 4096
 MAX_BODY = 64 * 1024
-USER_FIELDS = ('age', 'occupation', 'gender', 'self_description_likes', 'self_description_dislikes')
 
 
 class UserNotFoundError(LookupError):
@@ -98,14 +94,14 @@ def _parse_age(value) -> int | None:
     return None
 
 
-def _user_changes(record: Mapping, age: int | None) -> dict:
-    changes = {}
+def _user_changes(user_id: str, record: Mapping, age: int | None) -> dict:
+    # Each descriptive field is validated on its own, so one bad value never
+    # costs the user their age or their other fields.
+    changes, invalid = users.clean_details(record)
+    if invalid:
+        LOGGER.warning('user_details_invalid user_id=%s invalid_fields=%d', user_id, invalid)
     if age is not None:
         changes['age'] = age
-    for field in USER_FIELDS[1:]:
-        value = record.get(field)
-        if isinstance(value, str):
-            changes[field] = value
     return changes
 
 
@@ -152,13 +148,7 @@ def resolve_age(
     if ensure_user is not None:
         ensure_user()
     age = _parse_age(record.get('age'))
-    changes = _user_changes(record, age)
-    try:
-        UserUpdate(**changes)
-    except ValidationError:
-        # Keep the age even if a descriptive field is out of bounds.
-        LOGGER.warning('user_details_invalid user_id=%s', user_id)
-        changes = {'age': age} if age is not None else {}
+    changes = _user_changes(user_id, record, age)
     if changes:
         try:
             users.update(user_id, **changes)

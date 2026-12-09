@@ -31,7 +31,8 @@ is deferred on that first request.
 (`service/user_lookup.py`). A saved `users.age` is used directly. When it is NULL
 (new users and stub rows created from Kafka alike), the API calls the course User
 API (`USER_LOOKUP_URL_TEMPLATE`, timeout `USER_AGE_LOOKUP_TIMEOUT_SECONDS`, default
-0.1 s) and saves age, occupation, gender, and self-descriptions to `users`. A
+0.1 s) and saves age, occupation, gender, and self-descriptions to `users` (each
+field is validated on its own, so one bad value does not drop the others). A
 timeout, error, 404, or missing age is served as under 13 and retried on the next
 request. `service/age_policy.py` then removes blocked movies before ranking on
 every route (SVD, LLM profile, popularity, and cost-aware Treatment candidates):

@@ -3,7 +3,8 @@
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 
-from sqlalchemy import case, update as sql_update
+from pydantic import ValidationError
+from sqlalchemy import and_, case, func, or_, update as sql_update
 from sqlmodel import Session, select
 
 from src.database.interactions._shared import (
@@ -27,10 +28,13 @@ __all__ = [
     "create", "get", "update", "list_records", "create_missing_many",
     "get_existing_ids",
     "list_missing_age_ids", "fill_missing_ages",
+    "clean_details", "list_unfetched_ids", "fill_missing_details",
 ]
 
 MAX_AGE_BATCH_SIZE = 200
 MAX_STORED_AGE = 2**31 - 1  # PostgreSQL INTEGER limit.
+# Descriptive User API fields stored on users, besides age.
+DETAIL_FIELDS = ("occupation", "gender", "self_description_likes", "self_description_dislikes")
 
 
 ### ----------- Helper Functions -----------
@@ -175,24 +179,95 @@ def list_missing_age_ids(
     return run(lambda session: list(session.exec(statement).all()))
 
 
+def clean_details(record: Mapping[str, object]) -> tuple[dict[str, str], int]:
+    """Return a User API record's storable descriptive fields and how many present values were not.
+
+    Each field is checked on its own, so one bad value never discards the others.
+    Absent and null fields are skipped; non-strings, strings PostgreSQL cannot store
+    (NUL characters) and values over the column limits count as invalid.
+    """
+    details, invalid = {}, 0
+    for field in DETAIL_FIELDS:
+        value = record.get(field)
+        if value is None:
+            continue
+        if isinstance(value, str) and "\x00" not in value:
+            try:
+                UserUpdate(**{field: value})
+            except ValidationError:
+                pass
+            else:
+                details[field] = value
+                continue
+        invalid += 1
+    return details, invalid
+
+
+def list_unfetched_ids(
+    *, cutoff: datetime, after: str | None = None, limit: int = MAX_AGE_BATCH_SIZE
+) -> list[str]:
+    """Read one ID-ordered page of users first seen by cutoff whose User API record was never stored.
+
+    That is: no age, or none of the descriptive fields. A user with a partial record
+    was already stored from the API (which has nothing more), so it is not selected.
+    """
+    if cutoff.utcoffset() is None:
+        raise ValueError("cutoff must include a timezone")
+    if type(limit) is not int or not 1 <= limit <= MAX_AGE_BATCH_SIZE:
+        raise ValueError("limit must be between 1 and 200")
+    no_details = and_(*(getattr(User, field).is_(None) for field in DETAIL_FIELDS))
+    statement = select(User.user_id).where(
+        or_(User.age.is_(None), no_details), User.first_seen <= cutoff.astimezone(UTC)
+    )
+    if after is not None:
+        statement = statement.where(User.user_id > after)
+    statement = statement.order_by(User.user_id).limit(limit)
+    return run(lambda session: list(session.exec(statement).all()))
+
+
 def fill_missing_ages(ages: Mapping[str, int]) -> int:
     """Fill at most 200 existing NULL ages and return the committed row count."""
-    if len(ages) > MAX_AGE_BATCH_SIZE:
-        raise ValueError("at most 200 ages can be written per batch")
-    if not ages:
-        return 0
-    if any(
-        not isinstance(user_id, str) or not 1 <= len(user_id) <= 255
-        or type(age) is not int or not 0 <= age <= MAX_STORED_AGE
-        for user_id, age in ages.items()
-    ):
-        raise ValueError("expected string IDs and nonnegative PostgreSQL integers")
+    return fill_missing_details(ages, {})
 
+
+def fill_missing_details(
+    ages: Mapping[str, int], details: Mapping[str, Mapping[str, str]]
+) -> int:
+    """Fill NULL ages and descriptive fields for at most 200 users; return rows changed.
+
+    One UPDATE per call. A column is written only while it is NULL, so values set
+    by serving or another writer are never overwritten, and reruns are safe.
+    """
+    user_ids = set(ages) | set(details)
+    if len(user_ids) > MAX_AGE_BATCH_SIZE:
+        raise ValueError("at most 200 users can be written per batch")
+    if not user_ids:
+        return 0
+    if any(not isinstance(user_id, str) or not 1 <= len(user_id) <= 255 for user_id in user_ids):
+        raise ValueError("expected string user IDs")
+    if any(type(age) is not int or not 0 <= age <= MAX_STORED_AGE for age in ages.values()):
+        raise ValueError("expected string IDs and nonnegative PostgreSQL integers")
+    if any(clean_details(record) != (dict(record), 0) for record in details.values()):
+        raise ValueError("expected only valid descriptive fields")
+
+    columns = {"age": dict(ages)}
+    for field in DETAIL_FIELDS:
+        columns[field] = {
+            user_id: record[field] for user_id, record in details.items() if field in record
+        }
     table = User.__table__
+    values, fillable = {}, []
+    for field, by_user in columns.items():
+        if by_user:
+            column = table.c[field]
+            values[field] = func.coalesce(column, case(by_user, value=table.c.user_id))
+            fillable.append(and_(column.is_(None), table.c.user_id.in_(list(by_user))))
+    if not values:
+        return 0
     statement = (
         sql_update(table)
-        .where(table.c.user_id.in_(list(ages)), table.c.age.is_(None))
-        .values(age=case(dict(ages), value=table.c.user_id))
+        .where(or_(*fillable))
+        .values(**values)
         .returning(table.c.user_id)
     )
     return run(lambda session: len(session.execute(statement).all()))
