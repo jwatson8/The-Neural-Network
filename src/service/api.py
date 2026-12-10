@@ -29,10 +29,13 @@ from src.data_quality.quality_logging import log_validation_failure
 from src.service.age_policy import DEFAULT_CERTIFICATIONS, CertificationIndex, age_bracket
 from src.service.cold_start import recommend_cold_start
 from src.service.cost_aware_treatment import CostAwareTreatmentServer
+from src.service.women_boost_treatment import BOOSTED_GENDER, WomenBoostTreatmentServer
 from src.service.model_adapter import recommend
 from src.service.model_registry import ModelRegistry
 from src.service.store import ProfileStore
 from src.service.user_lookup import AgeResolution, resolve_age
+from src.experimentation.active import COST_AWARE, SPEC_PATH, TREATMENTS, WOMEN_BOOST
+from src.experimentation.active import resolve as resolve_declared_experiment
 from src.experimentation.manager import ExperimentManager
 from src.service.experiment_routing import RecommendationRouter, ServingRequest, ServingResult, TreatmentServer
 from src.model.routing import uses_svd
@@ -52,14 +55,20 @@ def create_app(
     app = Flask(__name__)
     app.config.update(
         EXPERIMENTS_ENABLED=os.getenv("EXPERIMENTS_ENABLED") == "true",
-        EXPERIMENT_ID=os.getenv("EXPERIMENT_ID"),
+        # The experiment and its Treatment come from deployment/experiment.json.
+        # EXPERIMENT_ID/EXPERIMENT_TREATMENT are explicit overrides for tests.
+        EXPERIMENT_SPEC_PATH=os.getenv('EXPERIMENT_SPEC_PATH'),
+        EXPERIMENT_ID=None,
+        EXPERIMENT_TREATMENT=None,
         # Versioned serving policy: the legacy pipeline plus the age content filter.
         CONTROL_SERVING_POLICY="legacy+age_filter_v1",
         USER_AGE_LOOKUP_TIMEOUT_SECONDS=float(os.getenv('USER_AGE_LOOKUP_TIMEOUT_SECONDS', '0.1')),
-        COST_AWARE_TREATMENT_ENABLED=os.getenv("COST_AWARE_TREATMENT_ENABLED") == "true",
         COST_AWARE_WEIGHT="0.15",
         COST_AWARE_CANDIDATE_MULTIPLIER=5,
         COST_AWARE_MAX_CANDIDATES=200,
+        WOMEN_BOOST_WEIGHT="0.2",
+        WOMEN_BOOST_POOL_SIZE=100,
+        WOMEN_BOOST_PATH=os.getenv('WOMEN_BOOST_PATH'),
         MODEL_PATH=os.getenv(
             'MODEL_PATH',
             str(Path(__file__).resolve().parents[2] / 'artifacts' / 'model.joblib'),
@@ -76,17 +85,36 @@ def create_app(
     enabled = app.config['EXPERIMENTS_ENABLED']
     if not isinstance(enabled, bool):
         raise ValueError('EXPERIMENTS_ENABLED must be a boolean')
-    experiment_id = None
-    if enabled:
+    experiment_id = treatment_kind = None
+    if enabled and app.config['EXPERIMENT_ID'] is not None:
         try:
             experiment_id = UUID(str(app.config['EXPERIMENT_ID']))
         except (ValueError, TypeError, AttributeError) as error:
-            raise ValueError('Enabled experimentation requires one explicit EXPERIMENT_ID UUID') from error
+            raise ValueError('EXPERIMENT_ID must be one explicit UUID') from error
+        treatment_kind = app.config['EXPERIMENT_TREATMENT']
+    elif enabled:
+        # Serve the declared experiment; without a usable one, serve normally.
+        try:
+            experiment_id, treatment_kind = resolve_declared_experiment(
+                Path(app.config['EXPERIMENT_SPEC_PATH'] or SPEC_PATH))
+        except Exception as error:
+            logger.error('declared_experiment_lookup_failed error_type=%s', type(error).__name__)
+        enabled = experiment_id is not None
+        if enabled:
+            logger.info('declared_experiment experiment_id=%s treatment=%s', experiment_id, treatment_kind)
+    if treatment_kind not in (None, *TREATMENTS):
+        raise ValueError(f'EXPERIMENT_TREATMENT must be one of {list(TREATMENTS)} or None')
     control_policy = app.config['CONTROL_SERVING_POLICY']
     if not isinstance(control_policy, str) or not control_policy.strip() or len(control_policy) > 255:
         raise ValueError('CONTROL_SERVING_POLICY must be a nonblank string of at most 255 characters')
     manager = experiment_manager if experiment_manager is not None else ExperimentManager(enabled=enabled)
-    eligibility = experiment_eligibility if experiment_eligibility is not None else lambda context: True
+    if experiment_eligibility is not None:
+        eligibility = experiment_eligibility
+    elif enabled and treatment_kind == WOMEN_BOOST:
+        # The women's boost experiment enrolls women only; everyone else keeps Control.
+        eligibility = lambda context: context.gender == BOOSTED_GENDER
+    else:
+        eligibility = lambda context: True
 
     managed = app.config['MODEL_ACTIVATION_ENABLED']
     pins = {}
@@ -107,18 +135,22 @@ def create_app(
             store.seed_profiles(app.config['PROFILE_SEED_PATH'])
         except Exception as error:
             logger.warning('profile_seed_failed error_type=%s', type(error).__name__)
-    cost_aware_enabled = app.config['COST_AWARE_TREATMENT_ENABLED']
-    if not isinstance(cost_aware_enabled, bool):
-        raise ValueError('COST_AWARE_TREATMENT_ENABLED must be a boolean')
+    if enabled and treatment_kind is not None and treatment_server is not None:
+        raise ValueError('Choose an injected Treatment or a built-in one, not both')
     cost_config = None
-    if enabled and cost_aware_enabled:
-        if treatment_server is not None:
-            raise ValueError('Choose an injected Treatment or the built-in cost-aware adapter, not both')
+    if enabled and treatment_kind == COST_AWARE:
         from src.experimentation.cost_reranking import CostAwareConfig
 
         cost_config = CostAwareConfig(app.config['COST_AWARE_WEIGHT'],
                                       app.config['COST_AWARE_CANDIDATE_MULTIPLIER'],
                                       app.config['COST_AWARE_MAX_CANDIDATES'])
+    women_config = women_scores = None
+    if enabled and treatment_kind == WOMEN_BOOST:
+        from src.experimentation.women_boost import DEFAULT_BOOST_PATH, WomenBoostConfig, load_scores
+
+        women_config = WomenBoostConfig(app.config['WOMEN_BOOST_WEIGHT'], app.config['WOMEN_BOOST_POOL_SIZE'])
+        # Fail at startup, not per request, if the file is bad.
+        women_scores = load_scores(Path(app.config['WOMEN_BOOST_PATH'] or DEFAULT_BOOST_PATH))
     router = RecommendationRouter(treatment=treatment_server)
     if managed:
         registry.watch()
@@ -233,7 +265,7 @@ def create_app(
             stored = users.get(user_id)
             if stored is not None and stored.age is not None:
                 is_new_user, has_user_row = False, True
-                age = AgeResolution(stored.age, 'db', 0.0)
+                age = AgeResolution(stored.age, 'db', 0.0, stored.gender)
             else:
                 created = []
                 # Ask the course API before creating a row: a definite "not found"
@@ -258,7 +290,7 @@ def create_app(
         excluded_movie_ids = {str(row.movie_id) for row in history_rows}
         context = ServingRequest(user_id=user_id, exclude_movie_ids=frozenset(excluded_movie_ids),
                                  has_history=bool(history_rows), is_new_user=is_new_user,
-                                 age_bracket=bracket)
+                                 age_bracket=bracket, gender=age.gender)
         decision = None
         experiment_reason = ('unknown_user' if not has_user_row
                              else 'new_user' if is_new_user else 'disabled')
@@ -328,6 +360,11 @@ def create_app(
             if cost_config is not None:
                 request_router = RecommendationRouter(CostAwareTreatmentServer.for_model(
                     treatment, store, cost_config, certifications))
+            elif women_config is not None:
+                # Women on LLM/SVD routes get the normal list as a fulfilled Treatment.
+                request_router = RecommendationRouter(WomenBoostTreatmentServer.for_model(
+                    treatment, store, women_config, women_scores, certifications,
+                    passthrough=lambda: serve_control(treatment)))
             elif treatment_server is not None and 'treatment' in snapshot.pins:
                 def serve_pinned_treatment(request, assignment):
                     result = treatment_server(request, assignment)

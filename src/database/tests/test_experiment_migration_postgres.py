@@ -449,7 +449,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             self.addCleanup(event.remove, self.test_engine, 'before_cursor_execute', observer)
             app = create_app(model=model, profile_store=ProfileStore(), config={
                 'TESTING': True, 'MODEL_VERSION': 'pg-model-v1', 'EXPERIMENTS_ENABLED': True,
-                'EXPERIMENT_ID': str(experiment.experiment_id), 'COST_AWARE_TREATMENT_ENABLED': True})
+                'EXPERIMENT_ID': str(experiment.experiment_id), 'EXPERIMENT_TREATMENT': 'cost_aware_rerank'})
             response = app.test_client().get('/recommend/pg-user')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.mimetype, 'text/plain')

@@ -9,7 +9,7 @@ from src.database.interactions._shared import RecordNotFoundError, create_record
 from src.database.models import Experiment
 from src.database.schemas import ExperimentCreate, ExperimentLifecycleUpdate
 
-__all__ = ["create", "get", "transition", "list_records"]
+__all__ = ["create", "get", "get_by_name", "transition", "list_records"]
 
 
 def _create(session: Session, data: ExperimentCreate) -> Experiment:
@@ -25,6 +25,12 @@ def create(data: ExperimentCreate) -> Experiment:
 def get(experiment_id: UUID) -> Experiment | None:
     """Return the record with this UUID, or None."""
     return run(lambda session: session.get(Experiment, experiment_id))
+
+
+def get_by_name(name: str) -> Experiment | None:
+    """Return the record with this exact (unique) name, or None."""
+    statement = select(Experiment).where(Experiment.name == name)
+    return run(lambda session: session.exec(statement).first())
 
 
 def list_records(*, experiment_id: UUID | None = None, offset: int = 0, limit: int = 100) -> list[Experiment]:

@@ -21,6 +21,8 @@ class ServingRequest:
     is_new_user: bool = False
     # Unknown ages are served with the strictest bracket.
     age_bracket: str = UNDER_13
+    # Stored User API gender ('F', 'M') or None when unknown.
+    gender: str | None = None
 
 
 @dataclass(frozen=True)

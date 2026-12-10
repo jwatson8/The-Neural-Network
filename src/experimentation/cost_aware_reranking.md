@@ -98,7 +98,7 @@ resolution itself is not implemented here.
 
 ## Explicit Flask Wiring
 
-Both `EXPERIMENTS_ENABLED` and `COST_AWARE_TREATMENT_ENABLED` default to False.
+`EXPERIMENTS_ENABLED` defaults to False; the Treatment serves only when `deployment/experiment.json` declares `cost_aware_rerank`.
 The latter registers this adapter only for an enabled, explicitly pinned experiment
 and an available loaded model. It does not create, start or select experiments.
 An injected adapter and built-in registration cannot both be configured.

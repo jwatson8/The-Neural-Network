@@ -118,9 +118,17 @@ Tests: `python -m unittest discover -s src/tests -v`.
 
 ## Experiment Serving
 
-Experimentation defaults to `EXPERIMENTS_ENABLED=False` in the Flask factory.
-Compose and environment variables do not enable it. Enabling requires one explicit
-`EXPERIMENT_ID` UUID in the factory configuration; missing IDs or lists are rejected.
+Experimentation defaults to `EXPERIMENTS_ENABLED=False` in the Flask factory and
+in Compose. When enabled, the API serves the one experiment named in
+`deployment/experiment.json` (name and Treatment); if that experiment does not
+exist, it logs `declared_experiment_unavailable` and serves Control. On every
+deploy the one-shot `experiment-sync` job (`python -m src.experimentation.active
+sync`) runs before the API: it completes any other running or paused experiment,
+appends its final report, and creates or resumes the declared one for the pinned
+model (`CONTROL_MODEL_VERSION`, which must equal `TREATMENT_MODEL_VERSION`). A
+changed experiment needs a new name. `deployment/end_experiment.sh` ends the
+experiment early, outside a deploy; later deploys keep it ended. Tests may instead pass `EXPERIMENT_ID` and
+`EXPERIMENT_TREATMENT` to the factory directly.
 The Manager reads that experiment and checks lifecycle, time windows, traffic and
 sticky assignments. Other active experiments are never discovered or selected.
 
@@ -200,8 +208,8 @@ python -m pytest src/tests/test_experiment_api.py src/tests/test_service.py
 
 The optional built-in `CostAwareTreatmentServer` expands candidates from the same
 SVD, saved-profile, and popularity paths, then applies a catalog-license-cost
-penalty. Both experimentation and `COST_AWARE_TREATMENT_ENABLED` remain off by
-default. Registration alone does not activate or create an experiment.
+penalty. It serves when the declared experiment's treatment is
+`cost_aware_rerank`.
 
 Use policy `cost_aware_rerank` and generate its version with
 `treatment_version(actual_model_version, CostAwareConfig(...))`. The actual bundle
@@ -212,3 +220,18 @@ prices come from `movies`, not the observed `licensing_costs` ledger.
 See [Cost-aware Reranking](../experimentation/cost_aware_reranking.md) for the
 scoring equation, conservative lambda default, bounded pool/lookup behavior,
 missing-price rules, injection contract, diagnostic command and limitations.
+
+## Women's Popularity Boost Treatment
+
+`WomenBoostTreatmentServer` (`service/women_boost_treatment.py`) reranks the top
+100 popularity-fallback candidates for women only, adding
+`0.2 * ln(share of women's 7+ ratings)` from the static file
+`experimentation/data/women_popularity_boost.json`. It serves when the declared
+experiment's treatment is `women_popularity_boost` (it cannot be combined with an
+injected Treatment). While enabled, only users whose stored gender is `F` are eligible; men and unknown
+gender are never enrolled; `deployment/experiment.json` enrolls 50% of women, half
+in each arm. Treatment women on LLM or SVD routes get the normal list as a fulfilled
+Treatment serve (route `women_boost_passthrough:<route>`), so both arms record
+exposures on every route. `experiment-sync` records the Treatment version, the same value as
+`python -m src.experimentation.women_boost version --model-version <MODEL>`.
+See [the runbook](../../deployment/WOMEN_BOOST_EXPERIMENT.md) for the switch-over.

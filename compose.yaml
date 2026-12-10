@@ -169,8 +169,6 @@ services:
       MODEL_VERSION: ${MODEL_VERSION:-m0-svd-v1}
       MODEL_ACTIVATION_ENABLED: "true"
       EXPERIMENTS_ENABLED: ${EXPERIMENTS_ENABLED:-false}
-      EXPERIMENT_ID: ${EXPERIMENT_ID:-}
-      COST_AWARE_TREATMENT_ENABLED: ${COST_AWARE_TREATMENT_ENABLED:-false}
       CONTROL_MODEL_VERSION: ${CONTROL_MODEL_VERSION:-}
       TREATMENT_MODEL_VERSION: ${TREATMENT_MODEL_VERSION:-}
       PROFILE_SEED_PATH: /app/src/model/llm_profiles.json
@@ -192,6 +190,21 @@ services:
       timeout: 3s
       retries: 6
       start_period: 30s
+    depends_on:
+      database-init: {condition: service_completed_successfully}
+      experiment-sync: {condition: service_completed_successfully}
+
+  # Makes the database match deployment/experiment.json on every deploy: ends other
+  # experiments (with final reports) and starts the declared one before the API.
+  experiment-sync:
+    <<: *service
+    restart: "no"
+    command: [python, -m, src.experimentation.active, sync]
+    environment:
+      <<: *database-connection
+      EXPERIMENTS_ENABLED: ${EXPERIMENTS_ENABLED:-false}
+      CONTROL_MODEL_VERSION: ${CONTROL_MODEL_VERSION:-}
+      TREATMENT_MODEL_VERSION: ${TREATMENT_MODEL_VERSION:-}
     depends_on:
       database-init: {condition: service_completed_successfully}
 
