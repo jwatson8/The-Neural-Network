@@ -22,7 +22,8 @@ from src.service.api import create_app
 from src.service.store import ProfileStore
 from src.tests.test_cost_aware_treatment import scoring_model
 
-NOW = datetime(2026, 12, 10, 12, tzinfo=UTC)
+# Just ahead of the real clock: lifecycle changes may not precede a row's creation time.
+NOW = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
 BOOST = ExperimentSpec('women-boost', 'women_popularity_boost', Decimal('1'), Decimal('0.5'))
 
 
@@ -110,7 +111,7 @@ class SyncTests(DatabaseCase):
                 sync(spec, model, now=NOW, report=Mock())
         self.assertEqual(self.status('another'), 'running')
 
-    def test_completed_declared_experiment_cannot_reopen_and_paused_one_resumes(self):
+    def test_ended_declared_experiment_stays_ended_and_paused_one_resumes(self):
         sync(BOOST, 'model-v1', now=NOW, report=Mock())
         row = experiments.get_by_name('women-boost')
         from src.database.schemas import ExperimentLifecycleUpdate
@@ -118,8 +119,12 @@ class SyncTests(DatabaseCase):
         self.assertEqual(sync(BOOST, 'model-v1', now=NOW, report=Mock())['action'], 'started')
         self.assertEqual(self.status('women-boost'), 'running')
         experiments.transition(ExperimentLifecycleUpdate(experiment_id=row.experiment_id, status='completed', occurred_at=NOW))
-        with self.assertRaisesRegex(SyncError, 'cannot reopen'):
-            sync(BOOST, 'model-v1', now=NOW, report=Mock())
+        self.experiment('other')
+        with self.assertLogs('src.experimentation.active', 'WARNING'):
+            summary = sync(BOOST, 'model-v1', now=NOW, report=Mock())
+        # An ended declared experiment stays ended; the deploy still succeeds.
+        self.assertEqual((summary['action'], summary['ended']), ('already_ended', ['other']))
+        self.assertEqual(self.status('women-boost'), 'completed')
 
     def test_no_declared_experiment_ends_all_and_creates_nothing(self):
         self.experiment('cost-aware')
@@ -128,6 +133,37 @@ class SyncTests(DatabaseCase):
         self.assertEqual(len(experiments.list_records()), 1)
         with self.assertRaisesRegex(SyncError, 'model version'):
             sync(BOOST, None, now=NOW, report=Mock())
+
+
+class EndTests(DatabaseCase):
+    def test_end_completes_the_experiment_with_a_final_report(self):
+        sync(BOOST, 'model-v1', now=NOW, report=Mock())
+        self.experiment('unrelated')
+        report = Mock()
+        summary = active.end('women-boost', now=NOW + timedelta(days=1), report=report)
+        self.assertEqual((summary['action'], summary['ended']), ('ended', ['women-boost']))
+        self.assertEqual((self.status('women-boost'), self.status('unrelated')), ('completed', 'running'))
+        kwargs = report.call_args.kwargs
+        self.assertEqual((kwargs['window_start'], kwargs['window_end'], kwargs['persist']),
+                         (NOW, NOW + timedelta(days=1), True))
+        again = active.end('women-boost', now=NOW + timedelta(days=2), report=report)
+        self.assertEqual(again['action'], 'already_ended')
+        self.assertEqual(report.call_count, 1)
+
+    def test_end_rejects_unknown_and_draft_experiments(self):
+        self.experiment('draft-one', status='draft', starts_at=None)
+        for name in ('missing', 'draft-one'):
+            with self.subTest(name=name), self.assertRaises(SyncError):
+                active.end(name, now=NOW, report=Mock())
+
+    def test_end_command_uses_the_declared_name_and_ignores_the_enable_flag(self):
+        sync(active.load_spec(), 'model-v1', now=NOW, report=Mock())
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict('os.environ', {}, clear=True), redirect_stdout(out), redirect_stderr(err), \
+                patch('src.experimentation.reporting.generate_report'):
+            self.assertEqual(active.main(['end']), 0, err.getvalue())
+        self.assertIn('"action": "ended"', out.getvalue())
+        self.assertEqual(self.status('women-popularity-boost'), 'completed')
 
 
 class CommandTests(DatabaseCase):

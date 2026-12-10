@@ -22,11 +22,11 @@ early 2025) and is never updated.
 
 ## Who is in the experiment
 
-Only women (stored gender `F`) can be enrolled. A fixed, hashed **20% of women**
+Only women (stored gender `F`) can be enrolled. A fixed, hashed **50% of women**
 are enrolled the first time they request recommendations after the experiment
-starts (`traffic_allocation: "0.2"`), and those are split in half
-(`treatment_allocation: "0.5"`): **10% of women in Treatment, 10% in Control**.
-The other 80% of women, all men and all users with no gender are not enrolled and
+starts (`traffic_allocation: "0.5"`), and those are split in half
+(`treatment_allocation: "0.5"`): **25% of women in Treatment, 25% in Control**.
+The other 50% of women, all men and all users with no gender are not enrolled and
 get today's list. Assignments are sticky: a woman keeps her arm on every request.
 
 ## What the Treatment does
@@ -65,7 +65,7 @@ runs before the API starts and:
 1. ends every other running or paused experiment (cost-aware, this time) by marking
    it `completed`, and appends its final report. If the report fails, a warning is
    logged and the switch continues; regenerate it with `report_cli --persist`.
-2. creates `women-popularity-boost` (running from now, 20% of women enrolled, half
+2. creates `women-popularity-boost` (running from now, 50% of women enrolled, half
    in each arm) for the pinned model, or leaves it unchanged if it already exists, so
    redeploys are safe.
 
@@ -75,9 +75,29 @@ anything, if the model pins are missing or differ, or if an experiment of the sa
 name exists with different settings (declare a new name for a changed experiment).
 
 To switch experiments later, change `deployment/experiment.json` in a PR and deploy.
+A declared experiment that has already ended (for example with
+`end_experiment.sh`) stays ended on later deploys; it never reopens.
 `{"name": null}` ends every experiment and starts none. `EXPERIMENTS_ENABLED=false`
 in `.env` is the emergency off switch: the job then does nothing and the API serves
 Control.
+
+## Ending it early (planned: after one day)
+
+The experiment runs until something ends it. To end it outside the deploy cycle,
+on the VM from the repository checkout:
+
+```sh
+sudo bash deployment/end_experiment.sh
+```
+
+It asks for confirmation, then marks `women-popularity-boost` completed and appends
+its final report, using the image that is already running. The API serves Control
+from the next request; nothing restarts. Re-running it is harmless. Expect
+`"action": "ended"` in the output. Later deploys keep it ended, so
+`deployment/experiment.json` can be updated in the next ordinary PR.
+
+The automatic final report is the generic cost/engagement report. It does not
+compute precision@20; see Analysis below.
 
 ## Deploying on the VM
 
@@ -130,12 +150,16 @@ SQL
 Expect cost-aware `completed`, `women-popularity-boost` `running`,
 `women_boost:popularity_fallback` and `women_boost_passthrough:llm_content` serves
 with exposures, no `cost_aware:` routes, and assignments only for gender `F`, split
-about evenly between arms and growing toward about 20% of active women.
+about evenly between arms and growing toward about 50% of active women.
 `experiment_treatment_failed` warnings in the API logs mean a real failure; if
 *every* treatment request fails, the experiment's model version does not match the
 running model pin.
 
 ## Analysis
+
+Wait until 7 days after the experiment ends, so every serve has its full rating
+window. Ratings and watches come from `user_movie_history` (kept permanently);
+do not use `stream_events`, which keeps only 4 days.
 
 Compare women's precision@20, recall@20, bad@20 and watched@20 between arms on
 popularity-fallback serves (Control `popularity_fallback`, Treatment

@@ -16,6 +16,11 @@ file. On every deploy, ``python -m src.experimentation.active sync`` (the
    report. A report failure is logged, not fatal; regenerate it with report_cli.
 3. Creates the declared experiment (running from now) if it does not exist,
    resumes it if paused, and otherwise leaves it unchanged, so reruns are safe.
+   A declared experiment that was already ended stays ended (it never reopens).
+
+``python -m src.experimentation.active end`` ends the declared experiment now,
+outside the deploy cycle (``deployment/end_experiment.sh`` on the VM). Serving
+switches to Control on the next request; no restart is needed.
 
 The API reads the same file and serves the experiment of that name.
 """
@@ -148,32 +153,22 @@ def sync(spec: ExperimentSpec, model_version: str | None, *, now: datetime | Non
             if mismatched:
                 raise SyncError(f'experiment {spec.name!r} already exists with different {mismatched}; '
                                 'declare a new name for a changed experiment')
-            if existing.status in ('completed', 'aborted'):
-                raise SyncError(f'experiment {spec.name!r} is {existing.status} and cannot reopen; '
-                                'declare a new name')
 
     summary = {'declared': spec.name, 'ended': [], 'reports_failed': [], 'action': 'none'}
     for row in _all_experiments():
         if row.status not in ACTIVE_STATUSES or row.name == spec.name:
             continue
-        experiments.transition(ExperimentLifecycleUpdate(
-            experiment_id=row.experiment_id, status='completed', occurred_at=now))
-        summary['ended'].append(row.name)
-        LOGGER.info('experiment_completed name=%s experiment_id=%s', row.name, row.experiment_id)
-        try:
-            report(experiment_id=row.experiment_id, window_start=_utc(row.starts_at),
-                   window_end=now, persist=True)
-        except Exception as error:
-            summary['reports_failed'].append(row.name)
-            LOGGER.warning('experiment_final_report_failed name=%s experiment_id=%s error_type=%s '
-                           '(regenerate with src.experimentation.report_cli --persist)',
-                           row.name, row.experiment_id, type(error).__name__)
+        _complete(row, now, report, summary)
 
     if want is None:
         return summary
     if existing is None:
         created = experiments.create(ExperimentCreate(status='running', starts_at=now, **want))
         summary.update(action='created', experiment_id=str(created.experiment_id))
+    elif existing.status in ('completed', 'aborted'):
+        # Ended early (e.g. with `end`): keep it ended until the file declares something else.
+        LOGGER.warning('declared_experiment_already_ended name=%s status=%s', spec.name, existing.status)
+        summary.update(action='already_ended', experiment_id=str(existing.experiment_id))
     elif existing.status in ('paused', 'draft'):
         experiments.transition(ExperimentLifecycleUpdate(
             experiment_id=existing.experiment_id, status='running', occurred_at=now))
@@ -181,6 +176,39 @@ def sync(spec: ExperimentSpec, model_version: str | None, *, now: datetime | Non
     else:
         summary.update(action='unchanged', experiment_id=str(existing.experiment_id))
     return summary
+
+
+def _complete(row, now: datetime, report: Callable[..., object], summary: dict) -> None:
+    """Mark one experiment completed and append its final report (failure is logged)."""
+    experiments.transition(ExperimentLifecycleUpdate(
+        experiment_id=row.experiment_id, status='completed', occurred_at=now))
+    summary['ended'].append(row.name)
+    LOGGER.info('experiment_completed name=%s experiment_id=%s', row.name, row.experiment_id)
+    try:
+        report(experiment_id=row.experiment_id, window_start=_utc(row.starts_at),
+               window_end=now, persist=True)
+    except Exception as error:
+        summary['reports_failed'].append(row.name)
+        LOGGER.warning('experiment_final_report_failed name=%s experiment_id=%s error_type=%s '
+                       '(regenerate with src.experimentation.report_cli --persist)',
+                       row.name, row.experiment_id, type(error).__name__)
+
+
+def end(name: str, *, now: datetime | None = None, report: Callable[..., object] | None = None) -> dict:
+    """End one running or paused experiment now; ending an ended one is a no-op."""
+    now = now or datetime.now(UTC)
+    if report is None:
+        from src.experimentation.reporting import generate_report as report
+    row = experiments.get_by_name(name)
+    if row is None:
+        raise SyncError(f'no experiment named {name!r}')
+    summary = {'name': name, 'experiment_id': str(row.experiment_id), 'ended': [], 'reports_failed': []}
+    if row.status in ('completed', 'aborted'):
+        return summary | {'action': 'already_ended', 'status': row.status}
+    if row.status not in ACTIVE_STATUSES:
+        raise SyncError(f'experiment {name!r} is {row.status}; only running or paused experiments can end')
+    _complete(row, now, report, summary)
+    return summary | {'action': 'ended', 'status': 'completed'}
 
 
 def resolve(path: Path = SPEC_PATH) -> tuple[UUID | None, str | None]:
@@ -200,8 +228,22 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     run_sync = commands.add_parser('sync', help='Make the database match the declared experiment.')
     run_sync.add_argument('--spec', type=Path, default=SPEC_PATH)
+    run_end = commands.add_parser('end', help='End the declared (or named) experiment now.')
+    run_end.add_argument('--spec', type=Path, default=SPEC_PATH)
+    run_end.add_argument('--name', help='Experiment to end (default: the one declared in the spec)')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
+    if args.command == 'end':
+        # Ending is always allowed, even with EXPERIMENTS_ENABLED off.
+        try:
+            name = args.name or load_spec(args.spec).name
+            if name is None:
+                raise SyncError('the spec declares no experiment; pass --name')
+            print('experiment_end ' + json.dumps(end(name), sort_keys=True))
+        except (SyncError, ValueError, OSError) as error:
+            print(f'experiment_end failed: {error}', file=sys.stderr)
+            return 1
+        return 0
     if os.getenv('EXPERIMENTS_ENABLED') != 'true':
         print('experiment_sync skipped: EXPERIMENTS_ENABLED is not true')
         return 0

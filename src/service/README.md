@@ -126,7 +126,8 @@ deploy the one-shot `experiment-sync` job (`python -m src.experimentation.active
 sync`) runs before the API: it completes any other running or paused experiment,
 appends its final report, and creates or resumes the declared one for the pinned
 model (`CONTROL_MODEL_VERSION`, which must equal `TREATMENT_MODEL_VERSION`). A
-changed experiment needs a new name. Tests may instead pass `EXPERIMENT_ID` and
+changed experiment needs a new name. `deployment/end_experiment.sh` ends the
+experiment early, outside a deploy; later deploys keep it ended. Tests may instead pass `EXPERIMENT_ID` and
 `EXPERIMENT_TREATMENT` to the factory directly.
 The Manager reads that experiment and checks lifecycle, time windows, traffic and
 sticky assignments. Other active experiments are never discovered or selected.
@@ -228,7 +229,7 @@ missing-price rules, injection contract, diagnostic command and limitations.
 `experimentation/data/women_popularity_boost.json`. It serves when the declared
 experiment's treatment is `women_popularity_boost` (it cannot be combined with an
 injected Treatment). While enabled, only users whose stored gender is `F` are eligible; men and unknown
-gender are never enrolled; `deployment/experiment.json` enrolls 20% of women, half
+gender are never enrolled; `deployment/experiment.json` enrolls 50% of women, half
 in each arm. Treatment women on LLM or SVD routes get the normal list as a fulfilled
 Treatment serve (route `women_boost_passthrough:<route>`), so both arms record
 exposures on every route. `experiment-sync` records the Treatment version, the same value as
