@@ -160,19 +160,26 @@ class EndTests(DatabaseCase):
         sync(active.load_spec(), 'model-v1', now=NOW, report=Mock())
         out, err = io.StringIO(), io.StringIO()
         with patch.dict('os.environ', {}, clear=True), redirect_stdout(out), redirect_stderr(err), \
-                patch('src.experimentation.reporting.generate_report'):
+                patch('src.experimentation.reporting.generate_report', side_effect=AssertionError('no report')):
             self.assertEqual(active.main(['end']), 0, err.getvalue())
         self.assertIn('"action": "ended"', out.getvalue())
         self.assertEqual(self.status('women-popularity-boost'), 'completed')
 
 
 class CommandTests(DatabaseCase):
-    def run_main(self, env):
+    def run_main(self, env, *extra):
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict('os.environ', env, clear=True), redirect_stdout(out), redirect_stderr(err), \
-                patch('src.experimentation.reporting.generate_report'):
-            code = active.main(['sync'])
+        with patch.dict('os.environ', env, clear=True), redirect_stdout(out), redirect_stderr(err):
+            code = active.main(['sync', *extra])
         return code, out.getvalue(), err.getvalue()
+
+    def test_report_flag_generates_final_reports(self):
+        self.experiment('cost-aware')
+        with patch('src.experimentation.reporting.generate_report') as report:
+            code, out, _ = self.run_main({'EXPERIMENTS_ENABLED': 'true', 'CONTROL_MODEL_VERSION': 'model-v1',
+                                          'TREATMENT_MODEL_VERSION': 'model-v1'}, '--report')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(report.call_count, 1)
 
     def test_disabled_experiments_skip_without_database_access(self):
         with patch('src.experimentation.active.sync', side_effect=AssertionError('no sync')):
@@ -189,10 +196,12 @@ class CommandTests(DatabaseCase):
                 self.assertIn('must both be set and equal', err)
         self.assertEqual(self.status('cost-aware'), 'running')
 
-    def test_sync_switches_experiments(self):
+    def test_sync_switches_experiments_without_a_report_by_default(self):
         self.experiment('cost-aware')
-        code, out, _ = self.run_main({'EXPERIMENTS_ENABLED': 'true', 'CONTROL_MODEL_VERSION': 'model-v1',
-                                      'TREATMENT_MODEL_VERSION': 'model-v1'})
+        with patch('src.experimentation.reporting.generate_report', side_effect=AssertionError('no report')):
+            code, out, _ = self.run_main({'EXPERIMENTS_ENABLED': 'true', 'CONTROL_MODEL_VERSION': 'model-v1',
+                                          'TREATMENT_MODEL_VERSION': 'model-v1'})
+        self.assertIn('"reports_failed": []', out)
         self.assertEqual(code, 0, out)
         self.assertIn('"action": "created"', out)
         self.assertEqual(self.status('cost-aware'), 'completed')

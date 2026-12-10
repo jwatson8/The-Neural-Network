@@ -63,8 +63,11 @@ the one-shot `experiment-sync` compose job (`python -m src.experimentation.activ
 runs before the API starts and:
 
 1. ends every other running or paused experiment (cost-aware, this time) by marking
-   it `completed`, and appends its final report. If the report fails, a warning is
-   logged and the switch continues; regenerate it with `report_cli --persist`.
+   it `completed`. No final report is written during the deploy: the generic report
+   scans `stream_events` and can take many minutes, which once held the API down
+   past the deploy timeout (2026-12-10). Generate one later, if wanted, with
+   `python -m src.experimentation.report_cli --persist`, or pass `--report` to the
+   sync/end command when running it by hand.
 2. creates `women-popularity-boost` (running from now, 50% of women enrolled, half
    in each arm) for the pinned model, or leaves it unchanged if it already exists, so
    redeploys are safe.
@@ -90,14 +93,14 @@ on the VM from the repository checkout:
 sudo bash deployment/end_experiment.sh
 ```
 
-It asks for confirmation, then marks `women-popularity-boost` completed and appends
-its final report, using the image that is already running. The API serves Control
+It asks for confirmation, then marks `women-popularity-boost` completed (no final
+report), using the image that is already running. The API serves Control
 from the next request; nothing restarts. Re-running it is harmless. Expect
 `"action": "ended"` in the output. Later deploys keep it ended, so
 `deployment/experiment.json` can be updated in the next ordinary PR.
 
-The automatic final report is the generic cost/engagement report. It does not
-compute precision@20; see Analysis below.
+The generic report (`report_cli`) covers cost and engagement, not precision@20;
+see Analysis below.
 
 ## Deploying on the VM
 
@@ -126,7 +129,7 @@ export DEPLOY_TAG="$(cat state/deployed-commit.txt)"
 sudo DEPLOY_TAG="$DEPLOY_TAG" docker compose -p the-neural-network --profile live logs experiment-sync
 ```
 
-Expect `"ended": ["<cost-aware name>"]`, `"reports_failed": []` and
+Expect `"ended": ["<cost-aware name>"]` and
 `"action": "created"`. A later deploy prints `"action": "unchanged"`. If the job
 failed, its last line says why, and the API was not restarted.
 

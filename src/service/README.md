@@ -124,7 +124,7 @@ in Compose. When enabled, the API serves the one experiment named in
 exist, it logs `declared_experiment_unavailable` and serves Control. On every
 deploy the one-shot `experiment-sync` job (`python -m src.experimentation.active
 sync`) runs before the API: it completes any other running or paused experiment,
-appends its final report, and creates or resumes the declared one for the pinned
+and creates or resumes the declared one for the pinned
 model (`CONTROL_MODEL_VERSION`, which must equal `TREATMENT_MODEL_VERSION`). A
 changed experiment needs a new name. `deployment/end_experiment.sh` ends the
 experiment early, outside a deploy; later deploys keep it ended. Tests may instead pass `EXPERIMENT_ID` and

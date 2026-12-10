@@ -5,7 +5,7 @@
 #   sudo bash deployment/end_experiment.sh            # the one in deployment/experiment.json
 #   sudo bash deployment/end_experiment.sh <name>     # a specific experiment
 #
-# Marks it completed and appends its final report. The API serves Control from the
+# Marks it completed (no final report; run report_cli later if wanted). The API serves Control from the
 # next request; no restart. Later deploys keep it ended. To start a new experiment,
 # declare a new name in deployment/experiment.json and deploy.
 set -euo pipefail

@@ -195,7 +195,7 @@ services:
       experiment-sync: {condition: service_completed_successfully}
 
   # Makes the database match deployment/experiment.json on every deploy: ends other
-  # experiments (with final reports) and starts the declared one before the API.
+  # experiments (no reports: those are slow, run report_cli later) and starts the declared one before the API.
   experiment-sync:
     <<: *service
     restart: "no"

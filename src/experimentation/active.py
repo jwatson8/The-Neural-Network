@@ -12,8 +12,10 @@ file. On every deploy, ``python -m src.experimentation.active sync`` (the
 1. Builds the declared experiment row for the pinned model and validates it
    against any existing row of the same name. A different policy, version or
    allocation under the same name stops the deploy: declare a new name instead.
-2. Completes every other running or paused experiment and appends its final
-   report. A report failure is logged, not fatal; regenerate it with report_cli.
+2. Completes every other running or paused experiment. Final reports are opt-in
+   (``--report``): the generic report scans ``stream_events`` and can run for many
+   minutes, which must never hold the API back during a deploy. Generate one any
+   time with ``python -m src.experimentation.report_cli --persist``.
 3. Creates the declared experiment (running from now) if it does not exist,
    resumes it if paused, and otherwise leaves it unchanged, so reruns are safe.
    A declared experiment that was already ended stays ended (it never reopens).
@@ -139,8 +141,6 @@ def sync(spec: ExperimentSpec, model_version: str | None, *, now: datetime | Non
          report: Callable[..., object] | None = None) -> dict:
     """Make the database match the declared experiment; return what changed."""
     now = now or datetime.now(UTC)
-    if report is None:
-        from src.experimentation.reporting import generate_report as report
     want = None
     existing = None
     if spec.name is not None:
@@ -178,12 +178,14 @@ def sync(spec: ExperimentSpec, model_version: str | None, *, now: datetime | Non
     return summary
 
 
-def _complete(row, now: datetime, report: Callable[..., object], summary: dict) -> None:
-    """Mark one experiment completed and append its final report (failure is logged)."""
+def _complete(row, now: datetime, report: Callable[..., object] | None, summary: dict) -> None:
+    """Mark one experiment completed; with ``report``, also append its final report (failure is logged)."""
     experiments.transition(ExperimentLifecycleUpdate(
         experiment_id=row.experiment_id, status='completed', occurred_at=now))
     summary['ended'].append(row.name)
     LOGGER.info('experiment_completed name=%s experiment_id=%s', row.name, row.experiment_id)
+    if report is None:
+        return
     try:
         report(experiment_id=row.experiment_id, window_start=_utc(row.starts_at),
                window_end=now, persist=True)
@@ -197,8 +199,6 @@ def _complete(row, now: datetime, report: Callable[..., object], summary: dict) 
 def end(name: str, *, now: datetime | None = None, report: Callable[..., object] | None = None) -> dict:
     """End one running or paused experiment now; ending an ended one is a no-op."""
     now = now or datetime.now(UTC)
-    if report is None:
-        from src.experimentation.reporting import generate_report as report
     row = experiments.get_by_name(name)
     if row is None:
         raise SyncError(f'no experiment named {name!r}')
@@ -231,15 +231,21 @@ def main(argv=None) -> int:
     run_end = commands.add_parser('end', help='End the declared (or named) experiment now.')
     run_end.add_argument('--spec', type=Path, default=SPEC_PATH)
     run_end.add_argument('--name', help='Experiment to end (default: the one declared in the spec)')
+    for command in (run_sync, run_end):
+        command.add_argument('--report', action='store_true',
+                             help='Also generate final reports for ended experiments (slow: scans stream_events)')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
+    report = None
+    if args.report:
+        from src.experimentation.reporting import generate_report as report
     if args.command == 'end':
         # Ending is always allowed, even with EXPERIMENTS_ENABLED off.
         try:
             name = args.name or load_spec(args.spec).name
             if name is None:
                 raise SyncError('the spec declares no experiment; pass --name')
-            print('experiment_end ' + json.dumps(end(name), sort_keys=True))
+            print('experiment_end ' + json.dumps(end(name, report=report), sort_keys=True))
         except (SyncError, ValueError, OSError) as error:
             print(f'experiment_end failed: {error}', file=sys.stderr)
             return 1
@@ -256,7 +262,7 @@ def main(argv=None) -> int:
         if spec.name is not None and (control is None or control != treatment):
             raise SyncError('CONTROL_MODEL_VERSION and TREATMENT_MODEL_VERSION must both be set '
                             'and equal: both arms serve the same model')
-        print('experiment_sync ' + json.dumps(sync(spec, control), sort_keys=True))
+        print('experiment_sync ' + json.dumps(sync(spec, control, report=report), sort_keys=True))
     except (SyncError, ValueError, OSError) as error:
         print(f'experiment_sync failed: {error}', file=sys.stderr)
         return 1
