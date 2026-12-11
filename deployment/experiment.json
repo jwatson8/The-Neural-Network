@@ -1,6 +1,10 @@
 {
-  "name": "women-popularity-boost",
-  "treatment": "women_popularity_boost",
-  "traffic_allocation": "0.5",
-  "treatment_allocation": "0.5"
+  "experiments": [
+    {
+      "name": "women-popularity-boost",
+      "treatment": "women_popularity_boost",
+      "traffic_allocation": "0.5",
+      "treatment_allocation": "0.5"
+    }
+  ]
 }

@@ -553,10 +553,8 @@ class ExperimentLifecycleUpdate(DatabaseSchema):
         return self
 
 
-class ExperimentDecisionRequest(DatabaseSchema):
-    experiment_id: UUID
+class ExperimentDecisionContext(DatabaseSchema):
     user_id: str = Field(min_length=1, max_length=255)
-    eligible: StrictBool
     now: datetime
 
     @field_validator("user_id")
@@ -570,3 +568,8 @@ class ExperimentDecisionRequest(DatabaseSchema):
     def validate_time(self):
         _normalize_experiment_times(self, ("now",))
         return self
+
+
+class ExperimentDecisionRequest(ExperimentDecisionContext):
+    experiment_id: UUID
+    eligible: StrictBool

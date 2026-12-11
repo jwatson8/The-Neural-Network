@@ -219,10 +219,10 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
         verify_schema(self.test_engine)
 
 
-    def assignment_experiment(self):
+    def assignment_experiment(self, name='concurrent-assignment'):
         SQLModel.metadata.create_all(self.test_engine)
         return experiments.create(ExperimentCreate(
-            name="concurrent-assignment", status="running", starts_at=self.now,
+            name=name, status="running", starts_at=self.now,
             created_at=self.now, updated_at=self.now, traffic_allocation="1",
             control_policy="baseline", control_version="v1",
             treatment_policy="cost-rerank", treatment_version="v2",
@@ -267,6 +267,95 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             self.assertEqual(len({decision.assignment_id for decision in decisions}), 1)
             self.assertEqual(len({decision.variant for decision in decisions}), 1)
             self.assertEqual(len(experiment_assignments.list_records()), 1)
+
+    def test_cross_experiment_requests_serialize_only_the_same_user(self):
+        with patch("src.database.database.get_engine", return_value=self.test_engine):
+            first = self.assignment_experiment("first")
+            second = self.assignment_experiment("second")
+            users.create(user_id="shared-user")
+            users.create(user_id="other-user")
+            inserted, release, waiting = Event(), Event(), Event()
+            original = experiment_assignments._get_or_create
+
+            def held_insert(session, data):
+                result = original(session, data)
+                if data.user_id == "shared-user" and data.experiment_id == first.experiment_id:
+                    inserted.set()
+                    if not release.wait(timeout=10):
+                        raise RuntimeError("test did not release first transaction")
+                return result
+
+            def observe_user_lock(conn, cursor, statement, parameters, context, many):
+                if inserted.is_set() and "FROM users" in statement and "FOR UPDATE" in statement:
+                    if "shared-user" in str(parameters):
+                        waiting.set()
+
+            def decide(experiment, user_id):
+                return ExperimentManager(enabled=True).decide(
+                    experiment_id=experiment.experiment_id, user_id=user_id,
+                    eligible=True, now=self.now)
+
+            event.listen(self.test_engine, "before_cursor_execute", observe_user_lock)
+            self.addCleanup(event.remove, self.test_engine, "before_cursor_execute", observe_user_lock)
+            with patch.object(experiment_assignments, "_get_or_create", side_effect=held_insert):
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    winner = pool.submit(decide, first, "shared-user")
+                    try:
+                        self.assertTrue(inserted.wait(timeout=10))
+                        contender = pool.submit(decide, second, "shared-user")
+                        self.assertTrue(waiting.wait(timeout=10))
+                        other = pool.submit(decide, second, "other-user").result(timeout=5)
+                        self.assertTrue(other.newly_assigned)
+                        self.assertEqual(other.experiment_id, second.experiment_id)
+                        self.assertFalse(contender.done())
+                    finally:
+                        release.set()
+                    first_decision = winner.result(timeout=10)
+                    second_decision = contender.result(timeout=10)
+
+            self.assertEqual(first_decision.assignment_id, second_decision.assignment_id)
+            self.assertEqual(second_decision.experiment_id, first.experiment_id)
+            self.assertFalse(second_decision.newly_assigned)
+            self.assertIsNone(experiment_assignments.get_for_user(
+                experiment_id=second.experiment_id, user_id="shared-user"))
+            self.assertEqual(len(experiment_assignments.list_records()), 2)
+
+    def test_competing_enrollment_waits_for_completion_and_keeps_history(self):
+        with patch("src.database.database.get_engine", return_value=self.test_engine):
+            first = self.assignment_experiment("completing")
+            second = self.assignment_experiment("next")
+            users.create(user_id="completion-user")
+            manager = ExperimentManager(enabled=True)
+            previous = manager.decide(
+                experiment_id=first.experiment_id, user_id="completion-user",
+                eligible=True, now=self.now)
+            waiting = Event()
+
+            def observe_reservation(conn, cursor, statement, parameters, context, many):
+                if "JOIN experiment_assignments" in statement and "FOR SHARE" in statement:
+                    waiting.set()
+
+            event.listen(self.test_engine, "before_cursor_execute", observe_reservation)
+            self.addCleanup(event.remove, self.test_engine, "before_cursor_execute", observe_reservation)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with Session(self.test_engine) as session:
+                    row = session.exec(select(Experiment).where(
+                        Experiment.experiment_id == first.experiment_id
+                    ).with_for_update()).one()
+                    row.status = "completed"
+                    session.flush()
+                    future = pool.submit(
+                        manager.decide, experiment_id=second.experiment_id,
+                        user_id="completion-user", eligible=True, now=self.now)
+                    self.assertTrue(waiting.wait(timeout=10))
+                    self.assertFalse(future.done())
+                    session.commit()
+                decision = future.result(timeout=10)
+            self.assertTrue(decision.newly_assigned)
+            self.assertEqual(decision.experiment_id, second.experiment_id)
+            self.assertEqual(experiment_assignments.get(previous.assignment_id).experiment_id,
+                             first.experiment_id)
+            self.assertEqual(len(experiment_assignments.list_records()), 2)
 
     def test_lifecycle_row_lock_blocks_decision_until_pause_commits(self):
         with patch("src.database.database.get_engine", return_value=self.test_engine):
@@ -381,6 +470,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
 
         SQLModel.metadata.create_all(self.test_engine)
         with patch('src.database.database.get_engine', return_value=self.test_engine):
+            users.create(user_id='7001', age=30)
             experiment = experiments.create(ExperimentCreate(
                 name='http-exposure', status='running', starts_at=self.now,
                 traffic_allocation='1', treatment_allocation='1',
@@ -391,12 +481,12 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             app = create_app(model=make_model(), profile_store=ProfileStore(),
                 config={'TESTING': True, 'MODEL_VERSION': 'baseline-v1', 'EXPERIMENTS_ENABLED': True,
                         'EXPERIMENT_ID': str(experiment.experiment_id)}, treatment_server=provider)
-            response = app.test_client().get('/recommend/http-user')
+            response = app.test_client().get('/recommend/7001')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_data(as_text=True), 'movie-1,movie-2')
             records = recommendation_serves.list_records()
             self.assertEqual(len(records), 1)
-            assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='http-user')
+            assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='7001')
             self.assertEqual(records[0].experiment_assignment_id, assignment.assignment_id)
             self.assertEqual((records[0].model_version, records[0].model_route), ('treatment-v1', 'stub_route'))
             provider.assert_called_once()
@@ -408,6 +498,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
 
         SQLModel.metadata.create_all(self.test_engine)
         with patch('src.database.database.get_engine', return_value=self.test_engine):
+            users.create(user_id='7002', age=30)
             experiment = experiments.create(ExperimentCreate(
                 name='http-fallback', status='running', starts_at=self.now,
                 traffic_allocation='1', treatment_allocation='1',
@@ -416,7 +507,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             app = create_app(model=make_model(), profile_store=ProfileStore(),
                 config={'TESTING': True, 'MODEL_VERSION': 'baseline-v1', 'EXPERIMENTS_ENABLED': True,
                         'EXPERIMENT_ID': str(experiment.experiment_id)})
-            response = app.test_client().get('/recommend/http-user')
+            response = app.test_client().get('/recommend/7002')
             self.assertEqual(response.status_code, 200)
             records = recommendation_serves.list_records()
             self.assertEqual(len(records), 1)
@@ -424,7 +515,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             self.assertEqual(records[0].model_version, 'baseline-v1')
             self.assertEqual(records[0].model_route, 'popularity_fallback')
             self.assertEqual(experiment_assignments.get_for_user(
-                experiment_id=experiment.experiment_id, user_id='http-user').variant, 'treatment')
+                experiment_id=experiment.experiment_id, user_id='7002').variant, 'treatment')
 
     def test_cost_aware_flask_treatment_uses_batch_prices_and_actual_model_pin(self):
         from src.database.interactions import movies
@@ -435,6 +526,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
 
         SQLModel.metadata.create_all(self.test_engine)
         with patch('src.database.database.get_engine', return_value=self.test_engine):
+            users.create(user_id='7003', age=30)
             model = make_model()
             movies.create_missing_many([dict(movie_id=movie['movie_id'], title=movie['movie_id'],
                 license_cost='.1' if index % 3 else '10') for index, movie in enumerate(model['movies'])])
@@ -450,7 +542,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             app = create_app(model=model, profile_store=ProfileStore(), config={
                 'TESTING': True, 'MODEL_VERSION': 'pg-model-v1', 'EXPERIMENTS_ENABLED': True,
                 'EXPERIMENT_ID': str(experiment.experiment_id), 'EXPERIMENT_TREATMENT': 'cost_aware_rerank'})
-            response = app.test_client().get('/recommend/pg-user')
+            response = app.test_client().get('/recommend/7003')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.mimetype, 'text/plain')
             self.assertEqual(len(response.get_data(as_text=True).split(',')), 20)
@@ -458,7 +550,7 @@ class ExperimentMigrationPostgresTests(unittest.TestCase):
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0].model_route, 'cost_aware:popularity_fallback')
             self.assertEqual(records[0].model_version, 'pg-model-v1')
-            assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='pg-user')
+            assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='7003')
             self.assertEqual(records[0].experiment_assignment_id, assignment.assignment_id)
             self.assertEqual(len(price_queries), 1)
 

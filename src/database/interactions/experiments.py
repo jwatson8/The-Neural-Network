@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from src.database.interactions._shared import RecordNotFoundError, create_record, run, schema_values
-from src.database.models import Experiment
+from src.database.models import Experiment, ExperimentAssignment
 from src.database.schemas import ExperimentCreate, ExperimentLifecycleUpdate
 
 __all__ = ["create", "get", "get_by_name", "transition", "list_records"]
@@ -67,28 +67,35 @@ def transition(data: ExperimentLifecycleUpdate) -> Experiment:
     """
     validated = ExperimentLifecycleUpdate.model_validate(data)
 
-    def operation(session: Session) -> Experiment:
-        record = session.exec(select(Experiment).where(
-            Experiment.experiment_id == validated.experiment_id
-        ).with_for_update()).one_or_none()
-        if record is None:
-            raise RecordNotFoundError("Experiment does not exist")
-        if record.status == validated.status:
-            return record
-        if validated.status not in _TRANSITIONS[record.status]:
-            raise ValueError(f"Cannot transition experiment from {record.status} to {validated.status}")
-        if validated.occurred_at < _utc(record.updated_at):
-            raise ValueError("occurred_at cannot precede updated_at")
-        if validated.status == "running":
-            if record.starts_at is None:
-                raise ValueError("running requires starts_at")
-            if record.ends_at is not None and validated.occurred_at >= _utc(record.ends_at):
-                raise ValueError("cannot run an expired experiment")
-        record.status = validated.status
-        record.updated_at = validated.occurred_at
-        session.add(record)
-        session.flush()
-        session.refresh(record)
-        return record
+    return run(lambda session: _transition(session, validated))
 
-    return run(operation)
+
+def _transition(session: Session, data: ExperimentLifecycleUpdate) -> Experiment:
+    record = session.exec(select(Experiment).where(
+        Experiment.experiment_id == data.experiment_id
+    ).with_for_update()).one_or_none()
+    if record is None:
+        raise RecordNotFoundError("Experiment does not exist")
+    if record.status == data.status:
+        return record
+    if data.status not in _TRANSITIONS[record.status]:
+        raise ValueError(f"Cannot transition experiment from {record.status} to {data.status}")
+    if data.occurred_at < _utc(record.updated_at):
+        raise ValueError("occurred_at cannot precede updated_at")
+    if data.status == "running":
+        if record.starts_at is None:
+            raise ValueError("running requires starts_at")
+        if record.ends_at is not None and data.occurred_at >= _utc(record.ends_at):
+            raise ValueError("cannot run an expired experiment")
+        # Legacy imports can seed drafts. Starting such a draft would activate
+        # its preexisting assignments outside the per-user enrollment lock.
+        if record.status == "draft" and session.exec(select(ExperimentAssignment.assignment_id).where(
+            ExperimentAssignment.experiment_id == record.experiment_id
+        ).limit(1)).first() is not None:
+            raise ValueError("Cannot start a draft experiment with existing assignments")
+    record.status = data.status
+    record.updated_at = data.occurred_at
+    session.add(record)
+    session.flush()
+    session.refresh(record)
+    return record

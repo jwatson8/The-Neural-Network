@@ -1,11 +1,13 @@
 """Typed, opt-in experiment eligibility and persistent assignment decisions."""
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from src.database.interactions import experiment_assignments
-from src.database.schemas import ExperimentDecisionRequest
+from src.database.schemas import ExperimentDecisionContext, ExperimentDecisionRequest
+from src.experimentation.active import ExperimentSpec, validate_declarations
 from src.experimentation.decisions import DecisionReason, ExperimentDecision
 
 __all__ = ["ExperimentManager", "ExperimentDecision", "DecisionReason"]
@@ -13,7 +15,7 @@ __all__ = ["ExperimentManager", "ExperimentDecision", "DecisionReason"]
 
 @dataclass(frozen=True)
 class ExperimentManager:
-    """Opt-in manager for one explicitly selected experiment per call.
+    """Opt-in manager for up to one assignment per user.
 
     Disabled decisions never connect to the database. Eligibility is supplied by
     the caller; the manager does not fetch profiles or select/serve models.
@@ -40,3 +42,19 @@ class ExperimentManager:
         if not self.enabled:
             return ExperimentDecision(request.experiment_id, DecisionReason.DISABLED)
         return experiment_assignments.decide(request)
+
+    def decide_ordered(
+        self, *, declarations: Sequence[ExperimentSpec], user_id: str,
+        eligibility: Callable[[str], bool], now: datetime | None = None,
+    ) -> ExperimentDecision | None:
+        """Resolve current experiment rows in declaration priority order."""
+        validate_declarations(declarations)
+        request = ExperimentDecisionContext(
+            user_id=user_id, now=datetime.now(UTC) if now is None else now)
+        if not self.enabled or not declarations:
+            return None
+        return experiment_assignments.decide_ordered(
+            user_id=request.user_id, instant=request.now,
+            declarations={spec.name: spec.treatment for spec in declarations},
+            eligibility=eligibility,
+        )

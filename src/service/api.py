@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -35,7 +36,7 @@ from src.service.model_registry import ModelRegistry
 from src.service.store import ProfileStore
 from src.service.user_lookup import AgeResolution, resolve_age
 from src.experimentation.active import COST_AWARE, SPEC_PATH, TREATMENTS, WOMEN_BOOST
-from src.experimentation.active import resolve as resolve_declared_experiment
+from src.experimentation.active import load_declarations
 from src.experimentation.manager import ExperimentManager
 from src.service.experiment_routing import RecommendationRouter, ServingRequest, ServingResult, TreatmentServer
 from src.model.routing import uses_svd
@@ -55,7 +56,7 @@ def create_app(
     app = Flask(__name__)
     app.config.update(
         EXPERIMENTS_ENABLED=os.getenv("EXPERIMENTS_ENABLED") == "true",
-        # The experiment and its Treatment come from deployment/experiment.json.
+        # Experiment priority and treatments come from deployment/experiment.json.
         # EXPERIMENT_ID/EXPERIMENT_TREATMENT are explicit overrides for tests.
         EXPERIMENT_SPEC_PATH=os.getenv('EXPERIMENT_SPEC_PATH'),
         EXPERIMENT_ID=None,
@@ -86,6 +87,7 @@ def create_app(
     if not isinstance(enabled, bool):
         raise ValueError('EXPERIMENTS_ENABLED must be a boolean')
     experiment_id = treatment_kind = None
+    declarations = ()
     if enabled and app.config['EXPERIMENT_ID'] is not None:
         try:
             experiment_id = UUID(str(app.config['EXPERIMENT_ID']))
@@ -93,28 +95,21 @@ def create_app(
             raise ValueError('EXPERIMENT_ID must be one explicit UUID') from error
         treatment_kind = app.config['EXPERIMENT_TREATMENT']
     elif enabled:
-        # Serve the declared experiment; without a usable one, serve normally.
         try:
-            experiment_id, treatment_kind = resolve_declared_experiment(
-                Path(app.config['EXPERIMENT_SPEC_PATH'] or SPEC_PATH))
-        except Exception as error:
-            logger.error('declared_experiment_lookup_failed error_type=%s', type(error).__name__)
-        enabled = experiment_id is not None
-        if enabled:
-            logger.info('declared_experiment experiment_id=%s treatment=%s', experiment_id, treatment_kind)
+            declarations = load_declarations(Path(app.config['EXPERIMENT_SPEC_PATH'] or SPEC_PATH))
+        except (OSError, ValueError) as error:
+            logger.error('experiment_declarations_invalid error_type=%s', type(error).__name__)
+        enabled = bool(declarations)
     if treatment_kind not in (None, *TREATMENTS):
         raise ValueError(f'EXPERIMENT_TREATMENT must be one of {list(TREATMENTS)} or None')
     control_policy = app.config['CONTROL_SERVING_POLICY']
     if not isinstance(control_policy, str) or not control_policy.strip() or len(control_policy) > 255:
         raise ValueError('CONTROL_SERVING_POLICY must be a nonblank string of at most 255 characters')
     manager = experiment_manager if experiment_manager is not None else ExperimentManager(enabled=enabled)
-    if experiment_eligibility is not None:
-        eligibility = experiment_eligibility
-    elif enabled and treatment_kind == WOMEN_BOOST:
-        # The women's boost experiment enrolls women only; everyone else keeps Control.
-        eligibility = lambda context: context.gender == BOOSTED_GENDER
-    else:
-        eligibility = lambda context: True
+    def eligible_for(context, policy):
+        if experiment_eligibility is not None:
+            return experiment_eligibility(context)
+        return policy != WOMEN_BOOST or context.gender == BOOSTED_GENDER
 
     managed = app.config['MODEL_ACTIVATION_ENABLED']
     pins = {}
@@ -135,22 +130,33 @@ def create_app(
             store.seed_profiles(app.config['PROFILE_SEED_PATH'])
         except Exception as error:
             logger.warning('profile_seed_failed error_type=%s', type(error).__name__)
-    if enabled and treatment_kind is not None and treatment_server is not None:
+    treatment_kinds = {spec.treatment for spec in declarations}
+    if treatment_kind is not None:
+        treatment_kinds.add(treatment_kind)
+    if enabled and treatment_kinds and treatment_server is not None:
         raise ValueError('Choose an injected Treatment or a built-in one, not both')
-    cost_config = None
-    if enabled and treatment_kind == COST_AWARE:
+
+    @lru_cache(maxsize=1)
+    def cost_settings():
         from src.experimentation.cost_reranking import CostAwareConfig
 
-        cost_config = CostAwareConfig(app.config['COST_AWARE_WEIGHT'],
-                                      app.config['COST_AWARE_CANDIDATE_MULTIPLIER'],
-                                      app.config['COST_AWARE_MAX_CANDIDATES'])
-    women_config = women_scores = None
-    if enabled and treatment_kind == WOMEN_BOOST:
+        return CostAwareConfig(app.config['COST_AWARE_WEIGHT'],
+                               app.config['COST_AWARE_CANDIDATE_MULTIPLIER'],
+                               app.config['COST_AWARE_MAX_CANDIDATES'])
+
+    @lru_cache(maxsize=1)
+    def women_settings():
         from src.experimentation.women_boost import DEFAULT_BOOST_PATH, WomenBoostConfig, load_scores
 
-        women_config = WomenBoostConfig(app.config['WOMEN_BOOST_WEIGHT'], app.config['WOMEN_BOOST_POOL_SIZE'])
-        # Fail at startup, not per request, if the file is bad.
-        women_scores = load_scores(Path(app.config['WOMEN_BOOST_PATH'] or DEFAULT_BOOST_PATH))
+        config = WomenBoostConfig(app.config['WOMEN_BOOST_WEIGHT'], app.config['WOMEN_BOOST_POOL_SIZE'])
+        return config, load_scores(Path(app.config['WOMEN_BOOST_PATH'] or DEFAULT_BOOST_PATH))
+
+    # Validate configured treatments at startup. A sticky assignment outside
+    # the declaration can still use its cached built-in policy.
+    if enabled and COST_AWARE in treatment_kinds:
+        cost_settings()
+    if enabled and WOMEN_BOOST in treatment_kinds:
+        women_settings()
     router = RecommendationRouter(treatment=treatment_server)
     if managed:
         registry.watch()
@@ -296,12 +302,18 @@ def create_app(
                              else 'new_user' if is_new_user else 'disabled')
         if enabled and app.config['EXPERIMENTS_ENABLED'] is True and not is_new_user:
             try:
-                eligible = eligibility(context)
-                if not isinstance(eligible, bool):
-                    raise ValueError('experiment eligibility must return a boolean')
-                decision = manager.decide(experiment_id=experiment_id, user_id=user_id,
-                                          eligible=eligible, now=request_received_at)
-                experiment_reason = decision.reason.value
+                if experiment_id is not None:
+                    eligible = eligible_for(context, treatment_kind)
+                    if not isinstance(eligible, bool):
+                        raise ValueError('experiment eligibility must return a boolean')
+                    decision = manager.decide(experiment_id=experiment_id, user_id=user_id,
+                                              eligible=eligible, now=request_received_at)
+                else:
+                    decision = manager.decide_ordered(
+                        declarations=declarations, user_id=user_id, now=request_received_at,
+                        eligibility=lambda policy: eligible_for(context, policy),
+                    )
+                experiment_reason = decision.reason.value if decision is not None else 'no_experiment'
             except Exception as error:
                 decision = None
                 experiment_reason = 'experiment_error'
@@ -357,14 +369,23 @@ def create_app(
                 str(bundle['movies'][index]['movie_id']) for index in bundle['seen'].get(user_id, ())
             )
             context = replace(context, exclude_movie_ids=context.exclude_movie_ids | trained_history)
-            if cost_config is not None:
-                request_router = RecommendationRouter(CostAwareTreatmentServer.for_model(
-                    treatment, store, cost_config, certifications))
-            elif women_config is not None:
+            selected_kind = (treatment_kind if decision.experiment_id == experiment_id
+                             else decision.policy)
+            if selected_kind == COST_AWARE:
+                def serve_cost(request, assignment):
+                    return CostAwareTreatmentServer.for_model(
+                        treatment, store, cost_settings(), certifications)(request, assignment)
+
+                request_router = RecommendationRouter(serve_cost)
+            elif selected_kind == WOMEN_BOOST:
                 # Women on LLM/SVD routes get the normal list as a fulfilled Treatment.
-                request_router = RecommendationRouter(WomenBoostTreatmentServer.for_model(
-                    treatment, store, women_config, women_scores, certifications,
-                    passthrough=lambda: serve_control(treatment)))
+                def serve_women(request, assignment):
+                    women_config, women_scores = women_settings()
+                    return WomenBoostTreatmentServer.for_model(
+                        treatment, store, women_config, women_scores, certifications,
+                        passthrough=lambda: serve_control(treatment))(request, assignment)
+
+                request_router = RecommendationRouter(serve_women)
             elif treatment_server is not None and 'treatment' in snapshot.pins:
                 def serve_pinned_treatment(request, assignment):
                     result = treatment_server(request, assignment)

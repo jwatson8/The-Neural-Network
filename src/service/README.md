@@ -118,19 +118,50 @@ Tests: `python -m unittest discover -s src/tests -v`.
 
 ## Experiment Serving
 
-Experimentation defaults to `EXPERIMENTS_ENABLED=False` in the Flask factory and
-in Compose. When enabled, the API serves the one experiment named in
-`deployment/experiment.json` (name and Treatment); if that experiment does not
-exist, it logs `declared_experiment_unavailable` and serves Control. On every
-deploy the one-shot `experiment-sync` job (`python -m src.experimentation.active
-sync`) runs before the API: it completes any other running or paused experiment,
-appends its final report, and creates or resumes the declared one for the pinned
-model (`CONTROL_MODEL_VERSION`, which must equal `TREATMENT_MODEL_VERSION`). A
-changed experiment needs a new name. `deployment/end_experiment.sh` ends the
-experiment early, outside a deploy; later deploys keep it ended. Tests may instead pass `EXPERIMENT_ID` and
-`EXPERIMENT_TREATMENT` to the factory directly.
-The Manager reads that experiment and checks lifecycle, time windows, traffic and
-sticky assignments. Other active experiments are never discovered or selected.
+Experimentation is opt-in with `EXPERIMENTS_ENABLED=true`. List experiment
+candidates in priority order in `deployment/experiment.json`:
+
+```json
+{
+  "experiments": [
+    {"name": "women-popularity-boost", "treatment": "women_popularity_boost",
+     "traffic_allocation": "0.5", "treatment_allocation": "0.5"},
+    {"name": "cost-candidate", "treatment": "cost_aware_rerank",
+     "traffic_allocation": "0.25", "treatment_allocation": "0.5"}
+  ]
+}
+```
+
+The API reads the declaration at startup and resolves current experiment rows per
+request. For an unassigned user it visits running, scheduled candidates in
+declaration order, skips ineligible candidates and traffic bucket misses, and
+stops at the first enrollment. Control and Treatment allocation remains sticky
+using the existing per-experiment SHA-256 buckets. Duplicate names are invalid.
+An empty array disables enrollment and serving through this declaration. The old
+single-object form is still accepted. Tests may pass `EXPERIMENT_ID` and
+`EXPERIMENT_TREATMENT` directly to the factory.
+
+An existing running or paused assignment reserves the user before candidate
+selection. Running assignments serve inside their configured window when the
+user is eligible. Paused, out-of-window, or ineligible assignments use normal
+serving while keeping the reservation. Resume restores the same assignment and
+variant. Completing or aborting releases the reservation and retains assignment
+history. PostgreSQL enrollment locks the canonical user row before checking
+reservations and holds a shared experiment lock until commit, allowing separate
+users to enroll independently.
+
+Before API startup, `experiment-sync` validates and applies the declaration
+transactionally. It creates or starts declared experiments and preserves paused,
+terminal, and unrelated experiments. Changed policy, pin, or allocation needs a
+new name. All declarations use the existing app-wide Control and Treatment model
+pins, which must both be set and match for this deploy workflow. Use
+`deployment/end_experiment.sh <name>` to explicitly complete an experiment, with a
+name required when multiple experiments are declared.
+
+The previous single-experiment sync command cannot read an ordered array and
+can complete other experiments when given a single declaration. Keep that sync
+disabled if rolling back to the old application while concurrent experiments
+remain active.
 
 `create_app(..., experiment_manager=None, treatment_server=None,
 experiment_eligibility=None)` accepts injectable dependencies. The optional

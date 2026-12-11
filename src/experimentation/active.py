@@ -1,43 +1,22 @@
-"""The declared experiment: which experiment should be running, and its deploy-time sync.
-
-``deployment/experiment.json`` names the one experiment that should be running::
-
-    {"name": "women-popularity-boost", "treatment": "women_popularity_boost",
-     "traffic_allocation": "1", "treatment_allocation": "0.5"}
-
-``{"name": null}`` declares no experiment. Switching experiments is a change to that
-file. On every deploy, ``python -m src.experimentation.active sync`` (the
-``experiment-sync`` compose job, which must succeed before the API starts):
-
-1. Builds the declared experiment row for the pinned model and validates it
-   against any existing row of the same name. A different policy, version or
-   allocation under the same name stops the deploy: declare a new name instead.
-2. Completes every other running or paused experiment and appends its final
-   report. A report failure is logged, not fatal; regenerate it with report_cli.
-3. Creates the declared experiment (running from now) if it does not exist,
-   resumes it if paused, and otherwise leaves it unchanged, so reruns are safe.
-   A declared experiment that was already ended stays ended (it never reopens).
-
-``python -m src.experimentation.active end`` ends the declared experiment now,
-outside the deploy cycle (``deployment/end_experiment.sh`` on the VM). Serving
-switches to Control on the next request; no restart is needed.
-
-The API reads the same file and serves the experiment of that name.
-"""
+"""Ordered experiment declarations, transactional deployment sync and explicit ending."""
 
 import argparse
 import json
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import UUID
 
+from sqlmodel import Session, select
+
 from src.database.interactions import experiments
+from src.database.interactions._shared import run
+from src.database.models import Experiment
 from src.database.schemas import ExperimentCreate, ExperimentLifecycleUpdate
 
 LOGGER = logging.getLogger(__name__)
@@ -95,7 +74,51 @@ def parse_spec(payload: object) -> ExperimentSpec:
 
 
 def load_spec(path: Path = SPEC_PATH) -> ExperimentSpec:
-    return parse_spec(json.loads(Path(path).read_text(encoding='utf-8')))
+    specs = load_declarations(path)
+    if len(specs) > 1:
+        raise ValueError("Expected at most one experiment declaration")
+    return specs[0] if specs else ExperimentSpec(None)
+
+
+def validate_declarations(specs: Sequence[ExperimentSpec]) -> None:
+    names = set()
+    for spec in specs:
+        if not isinstance(spec, ExperimentSpec) or spec.name is None:
+            raise ValueError("Each declaration must name an experiment")
+        parse_spec({
+            "name": spec.name, "treatment": spec.treatment,
+            "traffic_allocation": str(spec.traffic_allocation),
+            "treatment_allocation": str(spec.treatment_allocation),
+        })
+        if spec.name in names:
+            raise ValueError(f"Duplicate experiment declaration: {spec.name!r}")
+        names.add(spec.name)
+
+
+def parse_declarations(payload: object) -> tuple[ExperimentSpec, ...]:
+    """Accept an ordered experiments array or the legacy single declaration."""
+    if isinstance(payload, dict) and "experiments" in payload:
+        if set(payload) != {"experiments"} or not isinstance(payload["experiments"], list):
+            raise ValueError('The ordered declaration must contain only an "experiments" array')
+        specs = tuple(parse_spec(item) for item in payload["experiments"])
+    else:
+        spec = parse_spec(payload)
+        specs = (spec,) if spec.name is not None else ()
+    validate_declarations(specs)
+    return specs
+
+
+def load_declarations(path: Path = SPEC_PATH) -> tuple[ExperimentSpec, ...]:
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate declaration field: {key!r}")
+            result[key] = value
+        return result
+
+    return parse_declarations(json.loads(Path(path).read_text(encoding="utf-8"),
+                                         object_pairs_hook=unique_object))
 
 
 def treatment_version(treatment: str, model_version: str) -> str:
@@ -117,14 +140,6 @@ def declared_row(spec: ExperimentSpec, model_version: str) -> dict:
                 traffic_allocation=spec.traffic_allocation, treatment_allocation=spec.treatment_allocation)
 
 
-def _all_experiments() -> list:
-    rows, offset = [], 0
-    while page := experiments.list_records(offset=offset, limit=1000):
-        rows.extend(page)
-        offset += len(page)
-    return rows
-
-
 def _mismatches(row, want: dict) -> list[str]:
     return [field for field, value in want.items()
             if (Decimal(str(getattr(row, field))) != value if isinstance(value, Decimal)
@@ -135,47 +150,52 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
-def sync(spec: ExperimentSpec, model_version: str | None, *, now: datetime | None = None,
-         report: Callable[..., object] | None = None) -> dict:
-    """Make the database match the declared experiment; return what changed."""
+def sync(spec: ExperimentSpec | Sequence[ExperimentSpec], model_version: str | None, *,
+         now: datetime | None = None, report: Callable[..., object] | None = None) -> dict:
+    """Validate and apply declarations atomically, leaving other experiments alone."""
     now = now or datetime.now(UTC)
-    if report is None:
-        from src.experimentation.reporting import generate_report as report
-    want = None
-    existing = None
-    if spec.name is not None:
-        if not model_version:
-            raise SyncError('a declared experiment needs the pinned model version')
-        want = declared_row(spec, model_version)
-        existing = experiments.get_by_name(spec.name)
-        if existing is not None:
-            mismatched = _mismatches(existing, want)
+    single = isinstance(spec, ExperimentSpec)
+    specs = (() if spec.name is None else (spec,)) if single else tuple(spec)
+    validate_declarations(specs)
+    if specs and not model_version:
+        raise SyncError("Declared experiments need the pinned model version")
+    if not specs:
+        return {"declared": None if single else [], "ended": [], "reports_failed": [], "action": "none"}
+    wanted = {item.name: declared_row(item, model_version) for item in specs}
+
+    def operation(session: Session) -> list[dict]:
+        rows = session.exec(select(Experiment).where(Experiment.name.in_(wanted))
+                            .order_by(Experiment.experiment_id).with_for_update()).all()
+        existing = {row.name: row for row in rows}
+        for name, row in existing.items():
+            mismatched = _mismatches(row, wanted[name])
             if mismatched:
-                raise SyncError(f'experiment {spec.name!r} already exists with different {mismatched}; '
-                                'declare a new name for a changed experiment')
+                raise SyncError(f"experiment {name!r} already exists with different {mismatched}; "
+                                "declare a new name for a changed experiment")
 
-    summary = {'declared': spec.name, 'ended': [], 'reports_failed': [], 'action': 'none'}
-    for row in _all_experiments():
-        if row.status not in ACTIVE_STATUSES or row.name == spec.name:
-            continue
-        _complete(row, now, report, summary)
+        results = []
+        for name, values in wanted.items():
+            row = existing.get(name)
+            if row is None:
+                row = experiments._create(session, ExperimentCreate(status="running", starts_at=now, **values))
+                action = "created"
+            elif row.status in ("completed", "aborted"):
+                LOGGER.warning("declared_experiment_already_ended name=%s status=%s", name, row.status)
+                action = "already_ended"
+            elif row.status == "draft":
+                row = experiments._transition(session, ExperimentLifecycleUpdate(
+                    experiment_id=row.experiment_id, status="running", occurred_at=now))
+                action = "started"
+            else:
+                action = "unchanged"
+            results.append({"name": name, "experiment_id": str(row.experiment_id), "action": action})
+        return results
 
-    if want is None:
-        return summary
-    if existing is None:
-        created = experiments.create(ExperimentCreate(status='running', starts_at=now, **want))
-        summary.update(action='created', experiment_id=str(created.experiment_id))
-    elif existing.status in ('completed', 'aborted'):
-        # Ended early (e.g. with `end`): keep it ended until the file declares something else.
-        LOGGER.warning('declared_experiment_already_ended name=%s status=%s', spec.name, existing.status)
-        summary.update(action='already_ended', experiment_id=str(existing.experiment_id))
-    elif existing.status in ('paused', 'draft'):
-        experiments.transition(ExperimentLifecycleUpdate(
-            experiment_id=existing.experiment_id, status='running', occurred_at=now))
-        summary.update(action='started', experiment_id=str(existing.experiment_id))
-    else:
-        summary.update(action='unchanged', experiment_id=str(existing.experiment_id))
-    return summary
+    results = run(operation)
+    if single:
+        return {"declared": spec.name, "ended": [], "reports_failed": [], **results[0]}
+    return {"declared": list(wanted), "experiments": results, "ended": [], "reports_failed": [],
+            "action": results[0]["action"] if len(results) == 1 else "synced"}
 
 
 def _complete(row, now: datetime, report: Callable[..., object], summary: dict) -> None:
@@ -236,9 +256,12 @@ def main(argv=None) -> int:
     if args.command == 'end':
         # Ending is always allowed, even with EXPERIMENTS_ENABLED off.
         try:
-            name = args.name or load_spec(args.spec).name
+            name = args.name
             if name is None:
-                raise SyncError('the spec declares no experiment; pass --name')
+                specs = load_declarations(args.spec)
+                if len(specs) != 1:
+                    raise SyncError('pass --name unless exactly one experiment is declared')
+                name = specs[0].name
             print('experiment_end ' + json.dumps(end(name), sort_keys=True))
         except (SyncError, ValueError, OSError) as error:
             print(f'experiment_end failed: {error}', file=sys.stderr)
@@ -248,15 +271,15 @@ def main(argv=None) -> int:
         print('experiment_sync skipped: EXPERIMENTS_ENABLED is not true')
         return 0
     try:
-        spec = load_spec(args.spec)
+        specs = load_declarations(args.spec)
         control = os.getenv('CONTROL_MODEL_VERSION') or None
         treatment = os.getenv('TREATMENT_MODEL_VERSION') or None
-        print(f'experiment_sync declared={spec.name} treatment={spec.treatment} '
+        print(f'experiment_sync declared={[spec.name for spec in specs]} '
               f'control_model={control} treatment_model={treatment}')
-        if spec.name is not None and (control is None or control != treatment):
+        if specs and (control is None or control != treatment):
             raise SyncError('CONTROL_MODEL_VERSION and TREATMENT_MODEL_VERSION must both be set '
                             'and equal: both arms serve the same model')
-        print('experiment_sync ' + json.dumps(sync(spec, control), sort_keys=True))
+        print('experiment_sync ' + json.dumps(sync(specs, control), sort_keys=True))
     except (SyncError, ValueError, OSError) as error:
         print(f'experiment_sync failed: {error}', file=sys.stderr)
         return 1

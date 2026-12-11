@@ -56,30 +56,23 @@ today's 20 movies and raises women's 7+ ratings on the list by about 14%. That
 estimate is in-sample and shaped by the current list being shown; the experiment
 is the real test.
 
-## How the switch happens
+## Deployment and selection
 
-The experiment to run is declared in `deployment/experiment.json`. On every deploy,
-the one-shot `experiment-sync` compose job (`python -m src.experimentation.active sync`)
-runs before the API starts and:
+Declare the experiment in `deployment/experiment.json`. The one-shot
+`experiment-sync` job creates or starts declared experiments before API startup.
+It leaves paused, completed, and unrelated experiments in their current states.
+A changed policy, allocation, or model pin requires a new experiment name.
+All experiments use the existing matching Control and Treatment model pins.
 
-1. ends every other running or paused experiment (cost-aware, this time) by marking
-   it `completed`, and appends its final report. If the report fails, a warning is
-   logged and the switch continues; regenerate it with `report_cli --persist`.
-2. creates `women-popularity-boost` (running from now, 50% of women enrolled, half
-   in each arm) for the pinned model, or leaves it unchanged if it already exists, so
-   redeploys are safe.
+The ordered array sets enrollment priority for users without a running or paused
+assignment. An eligible user outside the boost experiment's traffic bucket can
+be considered for a later declaration. Existing assignments retain their
+reservation until completion or abortion. `{"experiments": []}` disables serving
+through the declaration without completing experiments. The environment flag
+`EXPERIMENTS_ENABLED=false` also skips sync and uses normal serving.
 
-The API then serves the experiment of that name. There is no `EXPERIMENT_ID` or
-per-treatment flag in `.env` any more. The job stops the deploy, before ending
-anything, if the model pins are missing or differ, or if an experiment of the same
-name exists with different settings (declare a new name for a changed experiment).
-
-To switch experiments later, change `deployment/experiment.json` in a PR and deploy.
-A declared experiment that has already ended (for example with
-`end_experiment.sh`) stays ended on later deploys; it never reopens.
-`{"name": null}` ends every experiment and starts none. `EXPERIMENTS_ENABLED=false`
-in `.env` is the emergency off switch: the job then does nothing and the API serves
-Control.
+See [Experiment Serving](../src/service/README.md#experiment-serving) for the
+declaration format and retry and lifecycle behavior.
 
 ## Ending it early (planned: after one day)
 

@@ -194,8 +194,8 @@ services:
       database-init: {condition: service_completed_successfully}
       experiment-sync: {condition: service_completed_successfully}
 
-  # Makes the database match deployment/experiment.json on every deploy: ends other
-  # experiments (with final reports) and starts the declared one before the API.
+  # Applies the declarations before the API starts. Paused and unrelated
+  # experiments retain their current lifecycle state.
   experiment-sync:
     <<: *service
     restart: "no"

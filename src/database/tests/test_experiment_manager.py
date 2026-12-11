@@ -12,6 +12,7 @@ from sqlmodel import SQLModel, create_engine
 
 from src.database.interactions import experiments, experiment_assignments, users, RecordNotFoundError
 from src.database.schemas import ExperimentCreate, ExperimentAssignmentCreate, ExperimentLifecycleUpdate
+from src.experimentation.active import ExperimentSpec
 from src.experimentation.manager import DecisionReason, ExperimentManager
 
 
@@ -70,9 +71,11 @@ class ExperimentManagerDatabaseTests(unittest.TestCase):
     def test_policy_selection_and_assignment_survive_manager_restart(self):
         for allocation, variant in ((Decimal("0"), "control"), (Decimal("1"), "treatment")):
             experiment = self.experiment(treatment_allocation=allocation)
-            first = self.decide(experiment)
+            user_id = f'user-{variant}'
+            users.create(user_id=user_id)
+            first = self.decide(experiment, user_id=user_id)
             second = ExperimentManager(enabled=True).decide(
-                experiment_id=experiment.experiment_id, user_id="user-1", eligible=True, now=self.now)
+                experiment_id=experiment.experiment_id, user_id=user_id, eligible=True, now=self.now)
             self.assertTrue(first.newly_assigned)
             self.assertFalse(second.newly_assigned)
             self.assertEqual(first.assignment_id, second.assignment_id)
@@ -80,7 +83,7 @@ class ExperimentManagerDatabaseTests(unittest.TestCase):
             self.assertEqual(first.policy, experiment.control_policy if variant == "control" else experiment.treatment_policy)
             self.assertEqual(first.version, experiment.control_version if variant == "control" else experiment.treatment_version)
             self.assertEqual(experiment_assignments.get_for_user(experiment_id=experiment.experiment_id,
-                                                               user_id="user-1").assignment_id, first.assignment_id)
+                                                               user_id=user_id).assignment_id, first.assignment_id)
 
     def test_persisted_assignment_wins_over_changed_thresholds_and_hash_prediction(self):
         experiment = self.experiment(treatment_allocation=Decimal("1"))
@@ -181,12 +184,59 @@ class ExperimentManagerDatabaseTests(unittest.TestCase):
         self.assertTrue(self.decide(experiment, now=self.now + timedelta(days=100)).assigned)
 
 
-    def test_same_user_has_independent_persisted_assignments_per_experiment(self):
-        control = self.decide(self.experiment(treatment_allocation="0"))
-        treatment = self.decide(self.experiment(treatment_allocation="1"))
-        self.assertNotEqual(control.assignment_id, treatment.assignment_id)
-        self.assertEqual((control.variant, treatment.variant), ("control", "treatment"))
-        self.assertEqual(len(experiment_assignments.list_records()), 2)
+    def test_ordered_discovery_and_traffic_miss(self):
+        policy = "cost_aware_rerank"
+        low = self.experiment(name="aaa", treatment_policy=policy)
+        miss = self.experiment(name="zzz", treatment_policy=policy, traffic_allocation="0")
+        self.experiment(name="future", treatment_policy=policy, starts_at=self.now + timedelta(hours=1))
+        high = self.experiment(name="bbb", treatment_policy=policy, treatment_allocation="1")
+        checked = []
+        def decide(*names):
+            return self.manager.decide_ordered(
+                declarations=[ExperimentSpec(name, policy) for name in names],
+                user_id="user-1", now=self.now,
+                eligibility=lambda treatment: checked.append(treatment) is None,
+            )
+
+        self.assertIsNone(decide())
+        self.assertIsNone(decide("missing"))
+        self.assertEqual(decide("future").reason, DecisionReason.NOT_STARTED)
+        chosen = decide("future", miss.name, high.name, low.name)
+        self.assertEqual((chosen.experiment_id, chosen.variant), (high.experiment_id, "treatment"))
+        self.assertEqual(checked, [policy, policy])
+        self.assertEqual(decide(low.name).assignment_id, chosen.assignment_id)
+        self.assertEqual(len(experiment_assignments.list_records()), 1)
+        with self.assertRaisesRegex(ValueError, "Duplicate experiment"):
+            decide(high.name, high.name)
+
+    def test_paused_reservation_resumes_and_terminal_states_release(self):
+        first = self.experiment(treatment_allocation="0")
+        second = self.experiment(treatment_allocation="1")
+        third = self.experiment()
+        control = self.decide(first)
+        self.assertEqual(self.decide(second).assignment_id, control.assignment_id)
+        self.transition(first, "paused")
+        self.assertEqual(self.decide(second).reason, DecisionReason.INACTIVE)
+        with self.assertRaisesRegex(ValueError, "already participates"):
+            experiment_assignments.create(ExperimentAssignmentCreate(
+                experiment_id=second.experiment_id, user_id="user-1", variant="control"))
+        self.transition(first, "running")
+        self.assertEqual(self.decide(second).assignment_id, control.assignment_id)
+        self.assertEqual(self.decide(second, now=self.now + timedelta(days=1)).reason, DecisionReason.EXPIRED)
+        self.transition(first, "completed")
+        treatment = self.decide(second)
+        self.assertEqual(treatment.variant, "treatment")
+        self.transition(second, "aborted")
+        self.assertTrue(self.decide(third).newly_assigned)
+        self.assertEqual(len(experiment_assignments.list_records()), 3)
+
+    def test_draft_with_imported_assignments_cannot_be_activated(self):
+        draft = self.experiment(status="draft")
+        experiment_assignments.create(ExperimentAssignmentCreate(
+            experiment_id=draft.experiment_id, user_id="user-1", variant="control"))
+        with self.assertRaisesRegex(ValueError, "existing assignments"):
+            self.transition(draft, "running")
+        self.assertEqual(experiments.get(draft.experiment_id).status, "draft")
 
     def test_transition_graph_and_idempotent_updated_at(self):
         transitions = {
