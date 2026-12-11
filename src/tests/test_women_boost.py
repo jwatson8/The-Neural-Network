@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, create_engine
 
 from src.database.interactions import experiment_assignments, experiments, recommendation_serves, users
-from src.database.schemas import ExperimentCreate
+from src.database.schemas import ExperimentAssignmentCreate, ExperimentCreate
 from src.experimentation import women_boost
 from src.experimentation.cost_reranking import RerankingUnavailable, ScoredCandidate
 from src.experimentation.decisions import DecisionReason, ExperimentDecision
@@ -232,6 +232,39 @@ class WomenBoostServingTests(unittest.TestCase):
 
     def assignment(self, user):
         return experiment_assignments.get_for_user(experiment_id=self.experiment.experiment_id, user_id=user)
+
+    def serve_reserved_women_boost_with_cost_override(self, gender):
+        user_id = '2001'
+        users.create(user_id=user_id, age=30, gender=gender)
+        reserved = experiment_assignments.create(ExperimentAssignmentCreate(
+            experiment_id=self.experiment.experiment_id, user_id=user_id, variant='treatment'))
+        override = experiments.create(ExperimentCreate(
+            name='cost-override', status='running', starts_at=datetime.now(UTC),
+            traffic_allocation='1', treatment_allocation='1',
+            control_policy='legacy+age_filter_v1', control_version='trained-model-v1',
+            treatment_policy='cost_aware_rerank', treatment_version='cost-treatment-v1'))
+        ids, record = self.serve(user_id, self.app(
+            EXPERIMENT_ID=str(override.experiment_id), EXPERIMENT_TREATMENT='cost_aware_rerank'))
+        stored = self.assignment(user_id)
+        self.assertEqual((stored.assignment_id, stored.variant), (reserved.assignment_id, 'treatment'))
+        self.assertIsNone(experiment_assignments.get_for_user(
+            experiment_id=override.experiment_id, user_id=user_id))
+        return ids, record, reserved.assignment_id
+
+    def test_cost_override_uses_baseline_when_reserved_women_boost_is_ineligible(self):
+        with patch.object(WomenBoostTreatmentServer, 'for_model',
+                          wraps=WomenBoostTreatmentServer.for_model) as treatment:
+            ids, record, _ = self.serve_reserved_women_boost_with_cost_override('M')
+        treatment.assert_not_called()
+        self.assertEqual(ids, [f'movie-{i}' for i in range(20)])
+        self.assertEqual(record.model_route, 'popularity_fallback')
+        self.assertIsNone(record.experiment_assignment_id)
+
+    def test_cost_override_serves_eligible_reserved_women_boost(self):
+        ids, record, assignment_id = self.serve_reserved_women_boost_with_cost_override('F')
+        self.assertEqual(ids[0], 'movie-40')
+        self.assertEqual(record.model_route, 'women_boost:popularity_fallback')
+        self.assertEqual(record.experiment_assignment_id, assignment_id)
 
     def test_woman_on_popularity_fallback_gets_boosted_list_with_exposure(self):
         ids, record = self.serve('2001')

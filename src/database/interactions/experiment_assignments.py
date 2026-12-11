@@ -201,12 +201,17 @@ def _decide(
     return decision
 
 
-def decide(data: ExperimentDecisionRequest) -> ExperimentDecision:
+def decide(data: ExperimentDecisionRequest, *,
+           eligibility: Callable[[str], bool] | None = None) -> ExperimentDecision:
     """Decide for one candidate while honoring reservations across experiments."""
     validated = ExperimentDecisionRequest.model_validate(data)
+
+    def allowed(policy: str) -> bool:
+        return validated.eligible if eligibility is None else eligibility(policy)
+
     result = run(lambda session: _decide(
         session, user_id=validated.user_id, instant=validated.now,
-        candidates={validated.experiment_id: None}, eligibility=lambda _: validated.eligible,
+        candidates={validated.experiment_id: None}, eligibility=allowed,
     ))
     assert result is not None  # An explicit UUID always produces a decision.
     return result

@@ -115,7 +115,7 @@ class ExperimentApiTests(unittest.TestCase):
             response = self.app(experiment).test_client().get('/recommend/1001')
         self.assert_plain(response)
         decide.assert_called_once()
-        self.assertTrue(decide.call_args.kwargs['eligible'])
+        self.assertTrue(callable(decide.call_args.kwargs['eligible']))
         assignment = experiment_assignments.get_for_user(experiment_id=experiment.experiment_id, user_id='1001')
         self.assertEqual(assignment.variant, 'control')
         self.assertEqual(self.audit().experiment_assignment_id, assignment.assignment_id)

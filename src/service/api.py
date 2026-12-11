@@ -302,16 +302,16 @@ def create_app(
                              else 'new_user' if is_new_user else 'disabled')
         if enabled and app.config['EXPERIMENTS_ENABLED'] is True and not is_new_user:
             try:
+                def eligibility(policy):
+                    return eligible_for(context, policy)
+
                 if experiment_id is not None:
-                    eligible = eligible_for(context, treatment_kind)
-                    if not isinstance(eligible, bool):
-                        raise ValueError('experiment eligibility must return a boolean')
                     decision = manager.decide(experiment_id=experiment_id, user_id=user_id,
-                                              eligible=eligible, now=request_received_at)
+                                              eligible=eligibility, now=request_received_at)
                 else:
                     decision = manager.decide_ordered(
                         declarations=declarations, user_id=user_id, now=request_received_at,
-                        eligibility=lambda policy: eligible_for(context, policy),
+                        eligibility=eligibility,
                     )
                 experiment_reason = decision.reason.value if decision is not None else 'no_experiment'
             except Exception as error:

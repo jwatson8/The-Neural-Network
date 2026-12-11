@@ -29,19 +29,22 @@ class ExperimentManager:
             raise ValueError("enabled must be a boolean")
 
     def decide(
-        self, *, experiment_id: UUID, user_id: str, eligible: bool,
+        self, *, experiment_id: UUID, user_id: str, eligible: bool | Callable[[str], bool],
         now: datetime | None = None,
     ) -> ExperimentDecision:
         """Return a typed decision after committing any new assignment.
 
         now is an aware evaluation timestamp, defaulting to the current UTC time.
-        Only running, scheduled, eligible requests may use a stored assignment.
+        A callback evaluates the selected or reserved experiment's treatment policy.
+        A boolean supplies a policy-independent eligibility decision.
         """
+        policy_check = eligible if callable(eligible) else None
         request = ExperimentDecisionRequest(experiment_id=experiment_id, user_id=user_id,
-            eligible=eligible, now=datetime.now(UTC) if now is None else now)
+            eligible=True if policy_check is not None else eligible,
+            now=datetime.now(UTC) if now is None else now)
         if not self.enabled:
             return ExperimentDecision(request.experiment_id, DecisionReason.DISABLED)
-        return experiment_assignments.decide(request)
+        return experiment_assignments.decide(request, eligibility=policy_check)
 
     def decide_ordered(
         self, *, declarations: Sequence[ExperimentSpec], user_id: str,
