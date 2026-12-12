@@ -1,0 +1,77 @@
+name: Feedback-loop exposure audit
+on:
+  schedule:
+    - cron: '43 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      label:
+        type: choice
+        options: [baseline, post, monitor]
+        default: monitor
+      start:
+        type: string
+        description: Inclusive UTC timestamp (optional; default last 24 hours)
+      end:
+        type: string
+        description: Exclusive UTC timestamp (optional; default now)
+      reference_run_id:
+        type: string
+        description: Baseline audit run ID to reuse its frozen head/catalog and compare
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, cmu-deploy]
+    timeout-minutes: 15
+    concurrency:
+      group: production-deployment
+      cancel-in-progress: false
+    steps:
+      - name: Audit the trusted deployed service, with aggregate output only
+        env:
+          AUDIT_LABEL: ${{ inputs.label || 'monitor' }}
+          AUDIT_START: ${{ inputs.start }}
+          AUDIT_END: ${{ inputs.end }}
+          REFERENCE_RUN: ${{ inputs.reference_run_id }}
+        run: |
+          set -euo pipefail
+          cd /home/the-neural-network
+          test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$(cat state/deployed-commit.txt)"
+          test -z "$(git -c safe.directory="$PWD" status --porcelain --untracked-files=no)"
+          exec 9>.deployment.lock
+          flock -n 9
+          mkdir -p state/feedback-audits
+          args=(--label "$AUDIT_LABEL")
+          if [[ -n "$AUDIT_START" ]]; then args+=(--start "$AUDIT_START"); fi
+          if [[ -n "$AUDIT_END" ]]; then args+=(--end "$AUDIT_END"); fi
+          if [[ -n "$REFERENCE_RUN" ]]; then
+            [[ "$REFERENCE_RUN" =~ ^[0-9]+$ ]]
+            baseline="state/feedback-audits/report-$REFERENCE_RUN.json"
+            test -s "$baseline"
+            container=$(docker compose -p the-neural-network ps -q api)
+            docker cp "$baseline" "$container:/tmp/feedback-reference-$GITHUB_RUN_ID.json"
+            args+=(--reference "/tmp/feedback-reference-$GITHUB_RUN_ID.json")
+          fi
+          report="state/feedback-audits/report-$GITHUB_RUN_ID.json"
+          docker compose -p the-neural-network exec -T api python -m src.feedback_loops.audit "${args[@]}" > "$report" </dev/null
+          echo 'AUDIT_SUMMARY_BEGIN'
+          python3 - "$report" <<'PY'
+          import json, sys
+          r=json.load(open(sys.argv[1]))
+          p=r['groups']['popularity_nonexperiment']
+          print(json.dumps({k:r[k] for k in ('window','sampling','source_routes','freshness','observed_charges','monitoring_warnings')} | {'popularity':{k:v for k,v in p.items() if k not in ('equal_request_checkpoints','top_titles')}}, indent=2))
+          PY
+          echo 'AUDIT_SUMMARY_END'
+          if [[ -n "$REFERENCE_RUN" ]]; then
+            echo 'AUDIT_COMPARISON_BEGIN'
+            python3 -m src.feedback_loops.compare "$baseline" "$report" | tee "state/feedback-audits/comparison-$GITHUB_RUN_ID.json"
+            echo 'AUDIT_COMPARISON_END'
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feedback-audit-${{ github.run_id }}
+          path: |
+            /home/the-neural-network/state/feedback-audits/report-${{ github.run_id }}.json
+            /home/the-neural-network/state/feedback-audits/comparison-${{ github.run_id }}.json
+          if-no-files-found: error

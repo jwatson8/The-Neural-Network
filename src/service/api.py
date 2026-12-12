@@ -39,6 +39,7 @@ from src.experimentation.active import resolve as resolve_declared_experiment
 from src.experimentation.manager import ExperimentManager
 from src.service.experiment_routing import RecommendationRouter, ServingRequest, ServingResult, TreatmentServer
 from src.model.routing import uses_svd
+from src.service.feedback_exploration import FeedbackExplorer, POLICY as FEEDBACK_POLICY
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=os.getenv('LOG_LEVEL', 'INFO'))
@@ -69,6 +70,7 @@ def create_app(
         WOMEN_BOOST_WEIGHT="0.2",
         WOMEN_BOOST_POOL_SIZE=100,
         WOMEN_BOOST_PATH=os.getenv('WOMEN_BOOST_PATH'),
+        FEEDBACK_EXPLORATION_ENABLED=os.getenv('FEEDBACK_EXPLORATION_ENABLED') == 'true',
         MODEL_PATH=os.getenv(
             'MODEL_PATH',
             str(Path(__file__).resolve().parents[2] / 'artifacts' / 'model.joblib'),
@@ -81,6 +83,8 @@ def create_app(
     )
     if config:
         app.config.update(config)
+    feedback_explorer = FeedbackExplorer(app.config['FEEDBACK_EXPLORATION_ENABLED'])
+    app.extensions['feedback_explorer'] = feedback_explorer
 
     enabled = app.config['EXPERIMENTS_ENABLED']
     if not isinstance(enabled, bool):
@@ -381,6 +385,21 @@ def create_app(
             treatment_available=treatment is not None,
         )
         movie_ids, route = served.recommendations, served.model_route
+        # Preserve assigned experiments. Reuse the normal route's age/history
+        # constraints; exploration performs no network or database calls.
+        assigned = bool(decision is not None and decision.assigned)
+        eligible = feedback_explorer.enabled and has_user_row and not assigned and route == 'popularity_fallback'
+        try:
+            movie_ids, feedback = feedback_explorer.apply(
+                default.bundle, user_id, movie_ids, route=route,
+                blocked=certifications.blocked(default.bundle, bracket) if eligible else None,
+                excluded=excluded_movie_ids, assigned_experiment=assigned,
+                recorded_user=has_user_row, age_bracket=bracket,
+            )
+        except Exception as error:
+            logger.warning('feedback_exploration_failed error_type=%s', type(error).__name__)
+            feedback = dict(policy=FEEDBACK_POLICY, enabled=feedback_explorer.enabled,
+                            applied=False, reason='policy_error', age_bracket=bracket)
         response_body = ','.join(movie_ids)
         response_items, errors = validate_recommendation_response(response_body)
         if errors:
@@ -392,6 +411,8 @@ def create_app(
         request_id = uuid4()
         response.headers['X-Request-ID'] = str(request_id)
         response.headers['X-Model-Version-ID'] = served.model_version
+        response.headers['X-Feedback-Policy'] = feedback['policy'] if feedback['enabled'] else 'disabled'
+        response.headers['X-Feedback-Applied'] = str(feedback['applied']).lower()
         if served.model_sha256:
             response.headers['X-Model-SHA256'] = served.model_sha256
         exposure = {}
@@ -406,6 +427,7 @@ def create_app(
                 model_route=route,
                 model_version=served.model_version,
                 recommendations=[{'movie_id': movie_id} for movie_id in movie_ids],
+                feedback_metadata=feedback,
                 request_received_at=request_received_at,
                 serve_duration_ms=0,
                 request_started_at=started,

@@ -103,6 +103,7 @@ def create(
     request_id: UUID | None = None,
     request_started_at: float | None = None,
     experiment_assignment_id: UUID | None = None,
+    feedback_metadata: dict | None = None,
 ) -> RecommendationServe:
     """Commit one served recommendation list in its original ranking order.
 
@@ -122,6 +123,7 @@ def create(
         serve_duration_ms=serve_duration_ms,
         request_id=request_id,
         experiment_assignment_id=experiment_assignment_id,
+        feedback_metadata=feedback_metadata,
     )
     return run(lambda session: _create(session, data, request_started_at))
 

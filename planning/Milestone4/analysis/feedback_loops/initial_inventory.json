@@ -1,0 +1,22 @@
+{
+  "source": "User-supplied output of the documented read-only VM command",
+  "audit_time_utc": "2026-12-12T01:38:45.430053+00:00",
+  "window_hours": 24,
+  "health": {
+    "status": "ok",
+    "model_version": "daily-2026-12-07",
+    "model_sha256": "c95e287cb544bf5bd1430bf2621d9726f935d7a0eb0243f8cb46001972f5afea",
+    "activation_status": "loaded"
+  },
+  "routes": [
+    {"model_route": "llm_content", "requests": 415452},
+    {"model_route": "popularity_fallback", "requests": 297979},
+    {"model_route": "women_boost_passthrough:llm_content", "requests": 18490},
+    {"model_route": "women_boost:popularity_fallback", "requests": 13066},
+    {"model_route": "collaborative_svd", "requests": 725},
+    {"model_route": "women_boost_passthrough:collaborative_svd", "requests": 26}
+  ],
+  "latest_stored_interaction": "2026-12-11T23:48:09+00:00",
+  "latest_recorded_charge": "2026-12-11T23:48:08+00:00",
+  "scope": "All recorded serves in the trailing 24 hours; interaction freshness is not a completeness guarantee"
+}

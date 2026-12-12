@@ -314,6 +314,9 @@ class RecommendationServe(SQLModel, table=True):
     recommendations: list[dict[str, Any]] = Field(
         sa_column=Column(JSON_DOCUMENT, nullable=False)
     )
+    feedback_metadata: dict[str, Any] | None = Field(
+        default=None, sa_column=Column(NULLABLE_JSON_DOCUMENT, nullable=True)
+    )
     request_received_at: datetime = Field(
         sa_type=DateTime(timezone=True), nullable=False
     )
