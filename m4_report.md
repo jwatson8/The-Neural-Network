@@ -244,8 +244,15 @@ The architecture would resolve the dilemma, but it was necessary to see through 
 
 ## Investigation and Logging
 ### Implementation
+All investigation scripts, their raw output and a runbook are in [planning/Milestone4/incidentResponse](https://github.com/jwatson8/The-Neural-Network/tree/main/planning/Milestone4/incidentResponse). Both scripts are read-only: every statement against a real table is a `SELECT`, and the audit's scratch tables are temporary and dropped when the session ends, so they were safe to run against the live database.
+- **Exposure audit:** [1_minor_exposure_audit.sql](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/incidentResponse/1_minor_exposure_audit.sql) joins under-13 users to every movie in their `recommendation_serves` rows, using the new `movies.us_certification` column, and then to `user_movie_history`. It reports what we served them by rating, route and day, and which of those movies they then watched. See the [output from 2026-12-04](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/incidentResponse/results/1_minor_exposure_audit_2026-12-04.txt); user IDs in the sample rows are masked.
+- **Filter verification:** [2_hourly_filter_check.sql](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/incidentResponse/2_hourly_filter_check.sql) counts under-13 requests per hour and how many contained a movie above PG. See the [output from 2026-12-04](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/incidentResponse/results/2_hourly_filter_check_2026-12-04.txt).
+- **Serve records:** the audit was possible only because every `/recommend` response was already stored in `recommendation_serves`, with its user, timestamp, route and list of 20 movies ([recommendation_serves.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/database/interactions/recommendation_serves.py)). The certification and age backfills let us score that history after the fact.
+- **Backfills:** the full user backfill on 2026-12-03 wrote 946,863 ages, with 0 missing, and skipped 7,777 junk IDs (log kept on the VM). How to run it is in [USER_AGE_BACKFILL.md](https://github.com/jwatson8/The-Neural-Network/blob/main/deployment/USER_AGE_BACKFILL.md), and the movie backfill is in [MOVIE_CERTIFICATIONS.md](https://github.com/jwatson8/The-Neural-Network/blob/main/deployment/MOVIE_CERTIFICATIONS.md).
+- **New serving logs:** every request now logs `age_source`, `age_bracket` and `age_lookup_ms` ([api.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/service/api.py)). Failed age lookups log `user_age_lookup_failed` ([user_lookup.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/service/user_lookup.py)), and failed certification refreshes log `certification_refresh_failed` ([age_policy.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/service/age_policy.py)). The behavior is covered by [test_age_filter.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/tests/test_age_filter.py).
 
-### Verifying the Incident
+### Data at Glance
+For detailed investigate scripts, see the above implimentation section. This section details, at a glance, the veracity of the accusation.
 - 5,880 of the 5,994 under-13 users (98%) got at least one movie that isn't G or PG. That's 90,956 of their 94,518 requests (96%).
 - About 860k of the roughly 1.89M movies recommended to them (45%) were R.
 - 130 kids were shown NC-17 movies. 
@@ -253,6 +260,8 @@ The architecture would resolve the dilemma, but it was necessary to see through 
 - Of all the R movies under-13 users watched, 13,354 of 19,384 (69%) were ones we had recommended to that user.
  
  One possible exonerating limitation is that every overlap counts as "watched after we served it". That's because we don't recommend movies the user has already watched. So the timing is believable, but it still doesn't prove our recommendation caused the watch: kids may well find Shawshank on their own.
+
+ Realistically, however, the accusations were credible. Meaning our service's fix was desperately needed.
  
 ### Verifying our Filter
 The age filter is working. It took effect during the 06:00 UTC hour on Dec 3, and no under-13 user has been served a restricted movie since.
@@ -262,4 +271,9 @@ The age filter is working. It took effect during the 06:00 UTC hour on Dec 3, an
 
 Incident postmortem (2 pages max): Describe how you reacted to the incident and the findings of the post-mortem. Describe any changes you made to your incident response plan (if any) and link to the updated plan. Provide pointers to relevant artifacts as evidence, such as alerts, logs, screenshots, and implementation changes you made in response.
 
-# Update to Incident Response
+## Update to Incident Response
+Our experience with the incident told us a few things.
+- **More data**: Data is everything. Because we didn't store user age, it made evaluating this claim impossible at first. Our lesson has taught us that data that might not immedietly be thought as relevent should be kept. Discarding too much data is relatively cost-free, catching-up can cost time. At the time we didn't think to store user age or movie rating despite the API having this elements. The decision to exclude that is unjustified based on our datastream. This repeats the course's insights about data-cascades in a smaller way: reckless design decisions created compounding problems later. 
+- **An 'incident' isn't just service**: Our ML infrastructure didn't *fail*. When we designed monitoring, and our initial incident response, we thought only in terms of technical outages. But our system worked exactly as coded, and that meant minors were shown R-rated and NC-17 movies. Coding isn't just about the up-time of the service. It's also about the real-world consequences of that service, something that a HAZOP or FMEA analysis might have helped us catch earlier.
+
+In light of these realizations, we've modified our incident response plan to include new responsbilities relating to fairness, security, feedback loops, and safety. [See our changes here](./planning/Milestone4/incidentResponse/modified_incident_response_plan.md).
