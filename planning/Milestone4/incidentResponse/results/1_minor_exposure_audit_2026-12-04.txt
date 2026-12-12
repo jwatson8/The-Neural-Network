@@ -1,0 +1,190 @@
+== 1. All users by age bracket (unknown age = no API age, incl. junk IDs)
+ bracket  | users  
+----------+--------
+ 13_17    |   5875
+ adult    | 962266
+ under_13 |   5994
+ unknown  |   9148
+(4 rows)
+
+
+== 2. Under-13 headline numbers (allowed = G or PG, the current serving policy)
+ under_13_users | users_who_watched_anything | users_served | serves | users_served_disallowed | serves_with_disallowed 
+----------------+----------------------------+--------------+--------+-------------------------+------------------------
+           5994 |                       5707 |         5932 |  94518 |                    5880 |                  90956
+(1 row)
+
+
+== 3. What we served under-13 users, by rating
+      rating       | allowed | items_served | serves | users | movies 
+-------------------+---------+--------------+--------+-------+--------
+ R                 | f       |       860238 |  90488 |  5880 |    898
+ PG-13             | f       |       378118 |  90093 |  5878 |    510
+ unrated (checked) | f       |       127301 |  49617 |  4221 |    289
+ NC-17             | f       |         1544 |   1508 |   130 |     14
+ PG                | t       |       320257 |  92204 |  5932 |    445
+ G                 | t       |       202902 |  77990 |  5926 |    139
+(6 rows)
+
+
+== 4. Serves with a disallowed movie, by day and route (age filter merged 2026-12-03 05:09 UTC)
+    day     |          model_route           | serves_with_disallowed | serves_with_r_or_nc17 | users 
+------------+--------------------------------+------------------------+-----------------------+-------
+ 2026-11-09 | collaborative_svd              |                      1 |                     1 |     1
+ 2026-11-09 | llm_content                    |                     21 |                    21 |    21
+ 2026-11-09 | popularity_fallback            |                   1138 |                  1138 |  1001
+ 2026-11-10 | collaborative_svd              |                      5 |                     5 |     4
+ 2026-11-10 | llm_content                    |                    377 |                   376 |   259
+ 2026-11-10 | popularity_fallback            |                   3137 |                  3137 |  2163
+ 2026-11-11 | collaborative_svd              |                      5 |                     4 |     4
+ 2026-11-11 | llm_content                    |                    714 |                   704 |   495
+ 2026-11-11 | popularity_fallback            |                   2792 |                  2792 |  1901
+ 2026-11-12 | collaborative_svd              |                      1 |                     1 |     1
+ 2026-11-12 | llm_content                    |                   1080 |                  1071 |   729
+ 2026-11-12 | popularity_fallback            |                   2431 |                  2431 |  1665
+ 2026-11-13 | collaborative_svd              |                      7 |                     5 |     5
+ 2026-11-13 | llm_content                    |                   1492 |                  1480 |   982
+ 2026-11-13 | popularity_fallback            |                   2196 |                  2196 |  1475
+ 2026-11-14 | collaborative_svd              |                      3 |                     3 |     3
+ 2026-11-14 | llm_content                    |                   1820 |                  1800 |  1189
+ 2026-11-14 | popularity_fallback            |                   1828 |                  1828 |  1243
+ 2026-11-15 | collaborative_svd              |                      3 |                     3 |     2
+ 2026-11-15 | llm_content                    |                   2100 |                  2079 |  1388
+ 2026-11-15 | popularity_fallback            |                   1635 |                  1635 |  1110
+ 2026-11-16 | collaborative_svd              |                      5 |                     4 |     4
+ 2026-11-16 | llm_content                    |                   2339 |                  2317 |  1549
+ 2026-11-16 | popularity_fallback            |                   1389 |                  1389 |   962
+ 2026-11-17 | collaborative_svd              |                      6 |                     6 |     4
+ 2026-11-17 | llm_content                    |                   2512 |                  2486 |  1620
+ 2026-11-17 | popularity_fallback            |                   1377 |                  1377 |   943
+ 2026-11-18 | collaborative_svd              |                      8 |                     8 |     4
+ 2026-11-18 | llm_content                    |                   2532 |                  2509 |  1690
+ 2026-11-18 | popularity_fallback            |                   1245 |                  1245 |   863
+ 2026-11-19 | collaborative_svd              |                     10 |                     8 |     5
+ 2026-11-19 | llm_content                    |                   2493 |                  2462 |  1683
+ 2026-11-19 | popularity_fallback            |                   1341 |                  1341 |   935
+ 2026-11-20 | collaborative_svd              |                     14 |                    12 |     5
+ 2026-11-20 | cost_aware:llm_content         |                     70 |                    69 |    49
+ 2026-11-20 | cost_aware:popularity_fallback |                     18 |                    18 |    16
+ 2026-11-20 | llm_content                    |                   2585 |                  2563 |  1667
+ 2026-11-20 | popularity_fallback            |                   1350 |                  1350 |   919
+ 2026-11-21 | collaborative_svd              |                      9 |                     6 |     2
+ 2026-11-21 | cost_aware:llm_content         |                     78 |                    73 |    47
+ 2026-11-21 | cost_aware:popularity_fallback |                     34 |                    34 |    24
+ 2026-11-21 | llm_content                    |                   2437 |                  2411 |  1616
+ 2026-11-21 | popularity_fallback            |                   1448 |                  1448 |   955
+ 2026-11-22 | collaborative_svd              |                      6 |                     5 |     3
+ 2026-11-22 | cost_aware:llm_content         |                     75 |                    75 |    51
+ 2026-11-22 | cost_aware:popularity_fallback |                     46 |                    46 |    29
+ 2026-11-22 | llm_content                    |                   2439 |                  2413 |  1672
+ 2026-11-22 | popularity_fallback            |                   1464 |                  1464 |   956
+ 2026-11-23 | collaborative_svd              |                      6 |                     6 |     4
+ 2026-11-23 | cost_aware:llm_content         |                     62 |                    62 |    39
+ 2026-11-23 | cost_aware:popularity_fallback |                     49 |                    49 |    29
+ 2026-11-23 | llm_content                    |                   2553 |                  2527 |  1682
+ 2026-11-23 | popularity_fallback            |                   1462 |                  1462 |   988
+ 2026-11-24 | collaborative_svd              |                      6 |                     6 |     4
+ 2026-11-24 | cost_aware:llm_content         |                     71 |                    71 |    46
+ 2026-11-24 | cost_aware:popularity_fallback |                     40 |                    40 |    26
+ 2026-11-24 | llm_content                    |                   2488 |                  2462 |  1645
+ 2026-11-24 | popularity_fallback            |                   1501 |                  1501 |  1027
+ 2026-11-25 | collaborative_svd              |                      8 |                     8 |     4
+ 2026-11-25 | cost_aware:llm_content         |                     79 |                    79 |    51
+ 2026-11-25 | cost_aware:popularity_fallback |                     39 |                    39 |    23
+ 2026-11-25 | llm_content                    |                   2433 |                  2410 |  1623
+ 2026-11-25 | popularity_fallback            |                   1562 |                  1562 |  1058
+ 2026-11-26 | collaborative_svd              |                      6 |                     5 |     6
+ 2026-11-26 | cost_aware:llm_content         |                     85 |                    85 |    54
+ 2026-11-26 | cost_aware:popularity_fallback |                     43 |                    43 |    24
+ 2026-11-26 | llm_content                    |                   2490 |                  2473 |  1660
+ 2026-11-26 | popularity_fallback            |                   1621 |                  1621 |  1099
+ 2026-11-27 | collaborative_svd              |                      4 |                     4 |     3
+ 2026-11-27 | cost_aware:llm_content         |                     68 |                    68 |    50
+ 2026-11-27 | cost_aware:popularity_fallback |                     40 |                    40 |    31
+ 2026-11-27 | llm_content                    |                   2460 |                  2448 |  1626
+ 2026-11-27 | popularity_fallback            |                   1672 |                  1672 |  1141
+ 2026-11-28 | collaborative_svd              |                      8 |                     7 |     4
+ 2026-11-28 | cost_aware:llm_content         |                     78 |                    78 |    49
+ 2026-11-28 | cost_aware:popularity_fallback |                     49 |                    49 |    33
+ 2026-11-28 | llm_content                    |                   2436 |                  2421 |  1608
+ 2026-11-28 | popularity_fallback            |                   1730 |                  1730 |  1141
+ 2026-11-29 | collaborative_svd              |                      9 |                     9 |     6
+ 2026-11-29 | cost_aware:llm_content         |                     88 |                    88 |    50
+ 2026-11-29 | cost_aware:popularity_fallback |                     49 |                    49 |    31
+ 2026-11-29 | llm_content                    |                   2529 |                  2505 |  1635
+ 2026-11-29 | popularity_fallback            |                   1766 |                  1766 |  1172
+ 2026-11-30 | collaborative_svd              |                      7 |                     7 |     6
+ 2026-11-30 | cost_aware:llm_content         |                     69 |                    69 |    46
+ 2026-11-30 | cost_aware:popularity_fallback |                     46 |                    46 |    32
+ 2026-11-30 | llm_content                    |                   2451 |                  2429 |  1650
+ 2026-11-30 | popularity_fallback            |                   1781 |                  1781 |  1190
+ 2026-12-01 | cost_aware:llm_content         |                     20 |                    20 |    14
+ 2026-12-01 | cost_aware:popularity_fallback |                      6 |                     6 |     5
+ 2026-12-01 | llm_content                    |                    693 |                   686 |   561
+ 2026-12-01 | popularity_fallback            |                    546 |                   546 |   445
+ 2026-12-02 | collaborative_svd              |                      7 |                     7 |     6
+ 2026-12-02 | cost_aware:llm_content         |                     66 |                    66 |    48
+ 2026-12-02 | cost_aware:popularity_fallback |                     42 |                    42 |    31
+ 2026-12-02 | llm_content                    |                   2466 |                  2448 |  1631
+ 2026-12-02 | popularity_fallback            |                   1783 |                  1783 |  1206
+ 2026-12-03 | cost_aware:llm_content         |                     16 |                    16 |    14
+ 2026-12-03 | cost_aware:popularity_fallback |                     10 |                    10 |     9
+ 2026-12-03 | llm_content                    |                    712 |                   703 |   571
+ 2026-12-03 | popularity_fallback            |                    529 |                   529 |   457
+(101 rows)
+
+
+== 5. What under-13 users watched at all (any source), by rating
+      rating       | user_movie_pairs | users | movies 
+-------------------+------------------+-------+--------
+ R                 |            19384 |  5069 |    877
+ PG                |             8713 |  3959 |    386
+ PG-13             |             7419 |  3817 |    470
+ G                 |             4216 |  2446 |    132
+ unrated (checked) |             2941 |  1996 |    314
+ NC-17             |               76 |    75 |     11
+(6 rows)
+
+SELECT 28722
+
+== 6. Served movies the under-13 user also watched, by rating
+      rating       | allowed | user_movie_pairs | watched_after_serve | users | users_watched_after_serve 
+-------------------+---------+------------------+---------------------+-------+---------------------------
+ R                 | f       |            13354 |               13353 |  4562 |                      4562
+ PG-13             | f       |             4235 |                4235 |  2953 |                      2953
+ unrated (checked) | f       |             1956 |                1956 |  1403 |                      1403
+ NC-17             | f       |               16 |                  16 |    16 |                        16
+ PG                | t       |             5749 |                5749 |  3288 |                      3288
+ G                 | t       |             3412 |                3411 |  2099 |                      2098
+(6 rows)
+
+
+== 7. Sample: disallowed movies served, then watched (R/NC-17 first, latest first)
+ user_id | age |           movie_id            |          title           | rating |     first_route     | times_served |        first_served_at        |   last_recorded_watch_at   
+---------+-----+-------------------------------+--------------------------+--------+---------------------+--------------+-------------------------------+----------------------------
+ user_01 |  11 | schindlers+list+1993          | Schindler's List         | R      | popularity_fallback |            1 | 2026-12-03 05:34:25.843717+00 | 2026-12-03 08:56:17.785+00
+ user_02 |   9 | the+godfather+1972            | The Godfather            | R      | popularity_fallback |            1 | 2026-12-03 05:24:06.092948+00 | 2026-12-03 08:24:56+00
+ user_03 |  10 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-03 05:23:49.593933+00 | 2026-12-03 06:40:50.541+00
+ user_04 |  11 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-03 04:22:52.261923+00 | 2026-12-03 06:55:57.182+00
+ user_05 |  11 | i+like+it+like+that+1994      | I Like It Like That      | R      | llm_content         |            1 | 2026-12-03 04:05:24.119782+00 | 2026-12-03 05:56:16+00
+ user_06 |   8 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-03 04:03:29.90664+00  | 2026-12-03 06:34:08.826+00
+ user_07 |   9 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-03 02:42:38.695507+00 | 2026-12-03 05:13:03.591+00
+ user_08 |  12 | pulp+fiction+1994             | Pulp Fiction             | R      | popularity_fallback |            1 | 2026-12-03 01:58:21.539744+00 | 2026-12-03 04:44:23.491+00
+ user_09 |  12 | the+usual+suspects+1995       | The Usual Suspects       | R      | popularity_fallback |            1 | 2026-12-03 01:54:10.859019+00 | 2026-12-03 03:45:13.814+00
+ user_10 |  12 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-03 01:14:18.0953+00   | 2026-12-03 03:42:10+00
+ user_11 |   8 | the+godfather+1972            | The Godfather            | R      | popularity_fallback |            1 | 2026-12-03 01:08:11.194697+00 | 2026-12-03 04:09:15+00
+ user_12 |  11 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-03 00:34:24.192872+00 | 2026-12-03 03:02:43+00
+ user_13 |   9 | schindlers+list+1993          | Schindler's List         | R      | popularity_fallback |            1 | 2026-12-03 00:13:49.109339+00 | 2026-12-03 03:37:01+00
+ user_14 |   8 | pulp+fiction+1994             | Pulp Fiction             | R      | popularity_fallback |            1 | 2026-12-03 00:08:24.433789+00 | 2026-12-03 02:48:32.383+00
+ user_15 |  11 | the+godfather+1972            | The Godfather            | R      | popularity_fallback |            1 | 2026-12-03 00:06:01.16128+00  | 2026-12-03 03:08:30+00
+ user_16 |  10 | pulp+fiction+1994             | Pulp Fiction             | R      | popularity_fallback |            1 | 2026-12-03 00:01:22.836229+00 | 2026-12-03 02:41:53.815+00
+ user_17 |   8 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-02 23:32:42.704815+00 | 2026-12-03 02:01:27.643+00
+ user_18 |  11 | schindlers+list+1993          | Schindler's List         | R      | popularity_fallback |            2 | 2026-12-02 23:06:10.209493+00 | 2026-12-03 07:26:44.113+00
+ user_18 |  11 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-02 23:06:10.209493+00 | 2026-12-03 01:40:04.113+00
+ user_19 |   8 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            2 | 2026-12-02 22:39:32.520635+00 | 2026-12-03 04:59:02.463+00
+ user_20 |  11 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-02 22:24:59.106653+00 | 2026-12-03 00:54:47+00
+ user_21 |   9 | taxi+driver+1976              | Taxi Driver              | R      | collaborative_svd   |            1 | 2026-12-02 22:24:24.125199+00 | 2026-12-03 00:33:17+00
+ user_22 |  10 | the+shawshank+redemption+1994 | The Shawshank Redemption | R      | popularity_fallback |            1 | 2026-12-02 22:22:36.719808+00 | 2026-12-03 00:56:49.681+00
+ user_22 |  10 | the+usual+suspects+1995       | The Usual Suspects       | R      | popularity_fallback |            2 | 2026-12-02 22:22:36.719808+00 | 2026-12-03 05:22:51.681+00
+ user_23 |  10 | the+godfather+1972            | The Godfather            | R      | popularity_fallback |            1 | 2026-12-02 22:17:13.098876+00 | 2026-12-03 01:27:53+00
+(25 rows)
