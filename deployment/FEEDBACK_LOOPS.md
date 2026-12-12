@@ -60,7 +60,11 @@ One request may legitimately be skipped because of its route, active experiment
 or available pool. Confirm real `tail_slot` records exist rather than treating a
 policy header as proof of application.
 
-4. Leave a real observation window. Run **Feedback-loop exposure audit** with
+4. Leave a real observation window. There is **no six-hour waiting period**:
+   the six-hour schedule is for later monitoring, and a manual audit can run at
+   any time. For tonight's assessment, observe 20–30 minutes of actual traffic
+   after rollout and report that short window explicitly; it cannot establish
+   long-term preference or training effects. Run **Feedback-loop exposure audit** with
    label `post`, start at the rollout timestamp, and `reference_run_id` equal to
    the baseline run ID. This reuses the fixed baseline head/catalog and produces
    the comparison artifact and summary. Choose the largest shared equal-request
