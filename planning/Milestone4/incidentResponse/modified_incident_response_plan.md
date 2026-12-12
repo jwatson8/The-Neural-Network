@@ -29,7 +29,7 @@ This document details the standard operating procedure for incident detection, e
 -**Fairness and Accountability (Nathan)**: Handles lead for emerging situations involving disparate outcomes in our service. Proactively investigates those challenges outside of crises.
 -**Feedbacks and Cycles (Jace)**: Handles lead for emerging situations involving feedback loops in our ML service and architecture. Proactively investigates those challenges outside of crises.
 -**Safety (Alvajoy)**: Handles lead for emerging situations involving safety issues and real world harms caused by our service. Proactively investigates those challenges outside of crises.
--**Security (Jace)**: Handles lead for emerging situations involving security threats and injections on our service. Proactively investigates those challenges outside of crises.
+-**Security (Frank)**: Handles lead for emerging situations involving security threats and injections on our service. Proactively investigates those challenges outside of crises.
 
 ### 2.4 Incident Communication Protocol
 
