@@ -247,6 +247,7 @@ class RecommendationServeCreate(DatabaseSchema):
     model_route: str = Field(min_length=1, max_length=100)
     model_version: str = Field(min_length=1, max_length=255)
     recommendations: list[RecommendationItem] = Field(min_length=1, max_length=20)
+    feedback_metadata: dict[str, Any] | None = None
     request_received_at: datetime
     serve_duration_ms: float = Field(ge=0)
 

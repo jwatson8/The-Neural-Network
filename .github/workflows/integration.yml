@@ -12,6 +12,10 @@ on:
         description: Enable configured Kafka and cold-start services
         type: boolean
         default: true
+      feedback_baseline:
+        description: Read-only aggregate feedback baseline, using CI-tested code without deploying it
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -75,6 +79,8 @@ jobs:
       - name: Test fixed-data bootstrap in the isolated CI database
         run: docker compose --profile bootstrap run --rm -T database-roll-up
       - run: docker compose up -d --wait --wait-timeout 300
+      - name: Verify feedback provenance migration on an existing PostgreSQL table
+        run: docker compose run --rm --no-deps -T --interactive=false -e CI_FEEDBACK_SMOKE=1 api python -m src.tests.ci_feedback_metadata </dev/null
       - name: Verify legacy movie certification migration on isolated PostgreSQL
         run: docker compose run --rm --no-deps -T --interactive=false -e CI_CERTIFICATION_SMOKE=1 api python -m src.tests.ci_movie_certifications </dev/null
       - name: Verify manual certification tool starts and exits without external API calls
@@ -126,6 +132,45 @@ jobs:
           path: reports/
       - if: always()
         run: docker compose down --volumes
+  feedback_baseline:
+    name: Read-only feedback baseline (manual)
+    needs: [tests, docker]
+    if: github.event_name == 'workflow_dispatch' && inputs.feedback_baseline && github.actor == 'jwatson8' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/m4-feedback-loops')
+    runs-on: [self-hosted, linux, x64, cmu-deploy]
+    timeout-minutes: 15
+    concurrency:
+      group: production-deployment
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run only the read-only audit against the existing API image
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/src/feedback_loops/audit.py"
+          cd /home/the-neural-network
+          exec 9>.deployment.lock
+          flock -n 9
+          mkdir -p state/feedback-audits
+          container=$(docker compose -p the-neural-network ps -q api)
+          test -n "$container"
+          docker cp "$script" "$container:/tmp/feedback-baseline-$GITHUB_RUN_ID.py"
+          report="state/feedback-audits/report-$GITHUB_RUN_ID.json"
+          docker compose -p the-neural-network exec -T api python "/tmp/feedback-baseline-$GITHUB_RUN_ID.py" --label baseline > "$report" </dev/null
+          echo 'AUDIT_SUMMARY_BEGIN'
+          python3 - "$report" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          p=r['groups']['popularity_nonexperiment']
+          print(json.dumps({k:r[k] for k in ('window','sampling','source_routes','freshness','observed_charges','monitoring_warnings')} | {'popularity':{k:v for k,v in p.items() if k not in ('equal_request_checkpoints','top_titles')}, 'reference_model_sha256':r['reference']['model_sha256']}, indent=2))
+          PY
+          echo 'AUDIT_SUMMARY_END'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feedback-baseline-${{ github.run_id }}
+          path: /home/the-neural-network/state/feedback-audits/report-${{ github.run_id }}.json
+          if-no-files-found: error
   deploy:
     name: Deploy to CMU VM (manual)
     needs: [tests, docker]
