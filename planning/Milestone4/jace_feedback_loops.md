@@ -6,6 +6,16 @@ review completion and PR link will be recorded with the measured results.
 This is a working analysis until baseline and post-deployment evidence are
 attached. It must not be submitted as proof of deployment or effectiveness.
 
+The first real VM inventory, ending 2026-12-12 01:38:45 UTC, contains 745,738
+requests in 24 hours: 751 SVD-based (0.10%), 311,045 popularity-based (41.71%)
+and 433,942 LLM-content-based (58.19%), including the women's-experiment
+passthrough/boost routes in their underlying categories. The active artifact is
+`daily-2026-12-07`. Thus SVD enrollment is small, while popularity remains a
+substantial serving pathway. This is a separate coverage bottleneck that our
+mitigation does not claim to solve. The latest retained interaction/charge is
+about 1h50m behind the inventory timestamp; early post-deployment viewing
+outcomes will be incomplete. Source: `analysis/feedback_loops/initial_inventory.json`.
+
 We audit the popularity → exposure → observed interactions → training cycle
 using the process in `feedback_loop_risks.md`. The primary exposure unit is one
 movie occupying a slot in a recorded ranked response. Ordered arrays preserve
