@@ -1,6 +1,6 @@
 # Feedback-loop analysis and rollout
 
-Owner Jace; requested reviewer Nathan (`cheepsahoy`). The M4 specification calls
+Owner Jace; reviewer Nathan (`cheepsahoy`), [review comment](https://github.com/jwatson8/The-Neural-Network/pull/96#discussion_r4896222618). The M4 specification calls
 for an implemented **and deployed** mitigation plus post-deployment telemetry.
 An offline replay or passing CI alone does not meet that requirement. A late,
 short observation window must be reported honestly.
@@ -62,8 +62,8 @@ policy header as proof of application.
 
 4. Leave a real observation window. There is **no six-hour waiting period**:
    the six-hour schedule is for later monitoring, and a manual audit can run at
-   any time. For tonight's assessment, observe 20–30 minutes of actual traffic
-   after rollout and report that short window explicitly; it cannot establish
+   any time. Observe actual production traffic and report the measured window explicitly;
+   even a valid short exposure check cannot establish
    long-term preference or training effects. Run **Feedback-loop exposure audit** with
    label `post`, start at the rollout timestamp, and `reference_run_id` equal to
    the baseline run ID. This reuses the fixed baseline head/catalog and produces
@@ -86,3 +86,10 @@ the deployment workflow or recreate the API using its deployed image tag. This
 keeps the trained model, historical responses and new provenance records intact.
 Check `X-Feedback-Applied: false`. Keep the migration; older code can ignore the
 nullable column.
+## Verified initial rollout
+
+[PR #96](https://github.com/jwatson8/The-Neural-Network/pull/96) was reviewed by Nathan and merged. [Production deployment](https://github.com/jwatson8/The-Neural-Network/actions/runs/48917723905) verified image commit `422f3da8b9343177c709f716f0aa37a9f2dba219` at 2026-12-12 02:16:30 UTC, including the API, Kafka consumer, cold-start worker and monitoring worker. The model and persistent volumes were retained.
+
+The [immediate manual audit](https://github.com/jwatson8/The-Neural-Network/actions/runs/48918385422), from 02:16:31 to 02:18:51 UTC, recorded 472/472 eligible popularity requests with `reason=tail_slot`, 5% tail-slot exposure and no policy errors. This verifies actual application, not just configuration. The frozen reference artifact is `c95e287cb544bf5bd1430bf2621d9726f935d7a0eb0243f8cb46001972f5afea`. See the owned report and checked-in aggregate evidence for the final assessment.
+
+These are server-recorded response opportunities. Watch/rating events lack recommendation request or click-source IDs, and time-window matching cannot establish recommendation-caused viewing. Neither this check nor a later six-hour audit can manufacture that missing evidence.

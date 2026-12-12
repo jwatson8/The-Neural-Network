@@ -1,0 +1,323 @@
+{
+  "source_run": "https://github.com/jwatson8/The-Neural-Network/actions/runs/48918385422",
+  "purpose": "Immediate production application check; later audit provides a longer observation window",
+  "window": {
+    "start": "2026-12-12T02:16:31+00:00",
+    "end_exclusive": "2026-12-12T02:18:51.245087+00:00"
+  },
+  "sampling": {
+    "method": "Lowest MD5(m4-feedback-v1:request UUID), same deterministic seed namespace per window",
+    "available_requests": 1335,
+    "sampled_requests": 1335,
+    "cap": 20000,
+    "sample_fingerprint": "1bd7f747f5cfb6cef0b45978aeae2322eab9776570461cebd041bde506e359e1"
+  },
+  "source_routes": [
+    {
+      "model_route": "llm_content",
+      "model_version": "daily-2026-12-07",
+      "requests": 774,
+      "first_request": "2026-12-12 02:16:31.106983+00:00",
+      "last_request": "2026-12-12 02:18:51.136686+00:00"
+    },
+    {
+      "model_route": "popularity_fallback",
+      "model_version": "daily-2026-12-07",
+      "requests": 500,
+      "first_request": "2026-12-12 02:16:31.117101+00:00",
+      "last_request": "2026-12-12 02:18:51.141167+00:00"
+    },
+    {
+      "model_route": "women_boost_passthrough:llm_content",
+      "model_version": "daily-2026-12-07",
+      "requests": 34,
+      "first_request": "2026-12-12 02:16:36.154385+00:00",
+      "last_request": "2026-12-12 02:18:45.079059+00:00"
+    },
+    {
+      "model_route": "women_boost:popularity_fallback",
+      "model_version": "daily-2026-12-07",
+      "requests": 24,
+      "first_request": "2026-12-12 02:16:32.075460+00:00",
+      "last_request": "2026-12-12 02:18:51.156565+00:00"
+    },
+    {
+      "model_route": "collaborative_svd",
+      "model_version": "daily-2026-12-07",
+      "requests": 3,
+      "first_request": "2026-12-12 02:16:42.061815+00:00",
+      "last_request": "2026-12-12 02:18:24.158427+00:00"
+    }
+  ],
+  "freshness": {
+    "latest_retained_event": "2026-12-12 00:21:26+00:00",
+    "latest_charge": "2026-12-12 00:21:24+00:00"
+  },
+  "observed_charges": {
+    "distribution": {
+      "exposures": 0,
+      "unique_titles": 0,
+      "catalog_coverage": 0,
+      "hhi": null,
+      "effective_titles": null,
+      "top20_share": null,
+      "reference_head_share": null,
+      "reference_tail_share": null,
+      "out_of_reference_exposures": 0
+    },
+    "priced": 0,
+    "known_cost": 0,
+    "definition": "Ledger entries: first recorded watch or a watch after a 24-hour gap; not every play or causal conversions"
+  },
+  "monitoring_warnings": [
+    "Popularity exposure concentration: top 20 titles receive at least 50% of slots"
+  ],
+  "popularity": {
+    "requests": 472,
+    "unique_users": 471,
+    "applied_requests": 472,
+    "applied_fraction": 1,
+    "actual": {
+      "exposures": 9440,
+      "unique_titles": 495,
+      "catalog_coverage": 0.19268197742312185,
+      "hhi": 0.028066333309393853,
+      "effective_titles": 35.629876869783274,
+      "top20_share": 0.6802966101694915,
+      "reference_head_share": 0.95,
+      "reference_tail_share": 0.05,
+      "out_of_reference_exposures": 0
+    },
+    "paired_unmodified_ranking": {
+      "exposures": 9440,
+      "unique_titles": 69,
+      "catalog_coverage": 0.026858699883223043,
+      "hhi": 0.03032127531600115,
+      "effective_titles": 32.980143136402965,
+      "top20_share": 0.7067796610169491,
+      "reference_head_share": 1,
+      "reference_tail_share": 0,
+      "out_of_reference_exposures": 0
+    },
+    "paired_reconstruction_valid": true,
+    "unique_exploration_titles": 429,
+    "p50_ms": 25.708706583827734,
+    "p95_ms": 37.57407823577523,
+    "requests_at_least_600ms": 0,
+    "mean_known_recommended_license_price": 0.3406866195214344,
+    "priced_exposures": 9440,
+    "reasons": {
+      "tail_slot": 472
+    },
+    "age_brackets": {
+      "adult": 467,
+      "under_13": 1,
+      "13_17": 4
+    }
+  },
+  "comparison": {
+    "before_window": {
+      "start": "2026-12-11T01:57:42.765872+00:00",
+      "end_exclusive": "2026-12-12T01:57:42.765872+00:00"
+    },
+    "after_window": {
+      "start": "2026-12-12T02:16:31+00:00",
+      "end_exclusive": "2026-12-12T02:18:51.245087+00:00"
+    },
+    "baseline_reference_sha256": "c95e287cb544bf5bd1430bf2621d9726f935d7a0eb0243f8cb46001972f5afea",
+    "matched_request_budget": 100,
+    "matched_before_after": {
+      "hhi": {
+        "before": 0.030294,
+        "after": 0.0272115,
+        "change": -0.003082500000000002
+      },
+      "effective_titles": {
+        "before": 33.00983693140556,
+        "after": 36.749168550061555,
+        "change": 3.7393316186559957
+      },
+      "top20_share": {
+        "before": 0.705,
+        "after": 0.6665,
+        "change": -0.03849999999999998
+      },
+      "reference_tail_share": {
+        "before": 0,
+        "after": 0.05,
+        "change": 0.05
+      },
+      "catalog_coverage": {
+        "before": 0.021019852082522383,
+        "after": 0.06228104320747373,
+        "change": 0.041261191124951344
+      },
+      "unique_titles": {
+        "before": 54,
+        "after": 160,
+        "change": 106
+      }
+    },
+    "paired_after_shadow_vs_actual": {
+      "hhi": {
+        "before": 0.03032127531600115,
+        "after": 0.028066333309393853,
+        "change": -0.0022549420066072974
+      },
+      "effective_titles": {
+        "before": 32.980143136402965,
+        "after": 35.629876869783274,
+        "change": 2.649733733380309
+      },
+      "top20_share": {
+        "before": 0.7067796610169491,
+        "after": 0.6802966101694915,
+        "change": -0.026483050847457612
+      },
+      "reference_tail_share": {
+        "before": 0,
+        "after": 0.05,
+        "change": 0.05
+      },
+      "catalog_coverage": {
+        "before": 0.026858699883223043,
+        "after": 0.19268197742312185,
+        "change": 0.1658232775398988
+      },
+      "unique_titles": {
+        "before": 69,
+        "after": 495,
+        "change": 426
+      }
+    },
+    "after_applied_requests": 472,
+    "after_popularity_requests": 472,
+    "before_p95_ms": 40.34364544786512,
+    "after_p95_ms": 37.57407823577523,
+    "before_license_price_proxy": 0.3498783952551725,
+    "after_license_price_proxy": 0.3406866195214344,
+    "before_source_routes": [
+      {
+        "model_route": "llm_content",
+        "model_version": "daily-2026-12-07",
+        "requests": 415605,
+        "first_request": "2026-12-11 01:57:43.105117+00:00",
+        "last_request": "2026-12-12 01:57:42.061871+00:00"
+      },
+      {
+        "model_route": "popularity_fallback",
+        "model_version": "daily-2026-12-07",
+        "requests": 297723,
+        "first_request": "2026-12-11 01:57:43.117938+00:00",
+        "last_request": "2026-12-12 01:57:42.051181+00:00"
+      },
+      {
+        "model_route": "women_boost_passthrough:llm_content",
+        "model_version": "daily-2026-12-07",
+        "requests": 18512,
+        "first_request": "2026-12-11 01:57:45.065584+00:00",
+        "last_request": "2026-12-12 01:57:33.108094+00:00"
+      },
+      {
+        "model_route": "women_boost:popularity_fallback",
+        "model_version": "daily-2026-12-07",
+        "requests": 13074,
+        "first_request": "2026-12-11 01:57:55.080050+00:00",
+        "last_request": "2026-12-12 01:57:41.195663+00:00"
+      },
+      {
+        "model_route": "collaborative_svd",
+        "model_version": "daily-2026-12-07",
+        "requests": 724,
+        "first_request": "2026-12-11 02:02:33.160774+00:00",
+        "last_request": "2026-12-12 01:56:39.176121+00:00"
+      },
+      {
+        "model_route": "women_boost_passthrough:collaborative_svd",
+        "model_version": "daily-2026-12-07",
+        "requests": 25,
+        "first_request": "2026-12-11 02:55:29.134047+00:00",
+        "last_request": "2026-12-12 00:40:52.053558+00:00"
+      }
+    ],
+    "after_source_routes": [
+      {
+        "model_route": "llm_content",
+        "model_version": "daily-2026-12-07",
+        "requests": 774,
+        "first_request": "2026-12-12 02:16:31.106983+00:00",
+        "last_request": "2026-12-12 02:18:51.136686+00:00"
+      },
+      {
+        "model_route": "popularity_fallback",
+        "model_version": "daily-2026-12-07",
+        "requests": 500,
+        "first_request": "2026-12-12 02:16:31.117101+00:00",
+        "last_request": "2026-12-12 02:18:51.141167+00:00"
+      },
+      {
+        "model_route": "women_boost_passthrough:llm_content",
+        "model_version": "daily-2026-12-07",
+        "requests": 34,
+        "first_request": "2026-12-12 02:16:36.154385+00:00",
+        "last_request": "2026-12-12 02:18:45.079059+00:00"
+      },
+      {
+        "model_route": "women_boost:popularity_fallback",
+        "model_version": "daily-2026-12-07",
+        "requests": 24,
+        "first_request": "2026-12-12 02:16:32.075460+00:00",
+        "last_request": "2026-12-12 02:18:51.156565+00:00"
+      },
+      {
+        "model_route": "collaborative_svd",
+        "model_version": "daily-2026-12-07",
+        "requests": 3,
+        "first_request": "2026-12-12 02:16:42.061815+00:00",
+        "last_request": "2026-12-12 02:18:24.158427+00:00"
+      }
+    ],
+    "before_charges": {
+      "distribution": {
+        "exposures": 478083,
+        "unique_titles": 2550,
+        "catalog_coverage": 0.9926041261191125,
+        "hhi": 0.011867201206935641,
+        "effective_titles": 84.26586712084752,
+        "top20_share": 0.4139741425652031,
+        "reference_head_share": 0.8353737740099523,
+        "reference_tail_share": 0.16462622599004775,
+        "out_of_reference_exposures": 0
+      },
+      "priced": 478083,
+      "known_cost": 107207.7074130575,
+      "definition": "Ledger entries: first recorded watch or a watch after a 24-hour gap; not every play or causal conversions"
+    },
+    "after_charges": {
+      "distribution": {
+        "exposures": 0,
+        "unique_titles": 0,
+        "catalog_coverage": 0,
+        "hhi": null,
+        "effective_titles": null,
+        "top20_share": null,
+        "reference_head_share": null,
+        "reference_tail_share": null,
+        "out_of_reference_exposures": 0
+      },
+      "priced": 0,
+      "known_cost": 0,
+      "definition": "Ledger entries: first recorded watch or a watch after a 24-hour gap; not every play or causal conversions"
+    },
+    "limitations": [
+      "Served lists are exposure proxies; no proof of viewing, relevance, or counterfactual user utility.",
+      "Concentration and exposure/charge alignment are risk signals, not causal proof of a reinforcing loop.",
+      "A low live SVD share does not remove popularity ranking and retraining feedback paths.",
+      "Paired unmodified ranking reconstructs only mechanical exposure changes, not unobserved engagement.",
+      "Compare equal_request_checkpoints; raw unique-title coverage depends on sample size.",
+      "Pre-rollout nonexperiment status is a recorded-assignment proxy; post-rollout exclusion has explicit provenance.",
+      "Latest timestamps indicate freshness, not ingestion completeness; charge data can lag.",
+      "Age brackets before rollout are not snapshotted. Assigned experiments and route/model mix can confound pooled comparisons."
+    ]
+  }
+}

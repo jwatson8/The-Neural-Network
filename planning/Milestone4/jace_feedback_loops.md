@@ -1,98 +1,32 @@
 # Owned feedback-loop analysis and mitigation
 
-**Owner:** Jace Watson. **Reviewer:** Nathan (`cheepsahoy`),
-review requested on [PR #96](https://github.com/jwatson8/The-Neural-Network/pull/96). A completed human review is not yet claimed.
+**Owner:** Jace Watson. **Reviewer:** Nathan (`cheepsahoy`), [review comment on PR #96](https://github.com/jwatson8/The-Neural-Network/pull/96#discussion_r4896222618).
 
-The production baseline is measured; deployment and post-deployment assessment
-are still pending in this draft.
+We traced the popularity → recommendation → observed interaction → retraining cycle using the world-versus-machine process in [the breadth analysis](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/feedback_loop_risks.md). The baseline's SVD routes handled only approximately 0.10% of responses; popularity routes handled approximately 41.68%, including experiment variants. Low SVD enrollment is a separate coverage problem. Popularity exposure can remain concentrated without SVD serving many users.
 
-The first real VM inventory, ending 2026-12-12 01:38:45 UTC, contains 745,738
-requests in 24 hours: 751 SVD-based (0.10%), 311,045 popularity-based (41.71%)
-and 433,942 LLM-content-based (58.19%), including the women's-experiment
-passthrough/boost routes in their underlying categories. The active artifact is
-`daily-2026-12-07`. Thus SVD enrollment is small, while popularity remains a
-substantial serving pathway. This is a separate coverage bottleneck that our
-mitigation does not claim to solve. The latest retained interaction/charge is
-about 1h50m behind the inventory timestamp; early post-deployment viewing
-outcomes will be incomplete. Source: `analysis/feedback_loops/initial_inventory.json`.
+**Fundamental attribution limitation.** Watch/rating events lack recommendation request, clicked-rank and referral IDs. A later watch of a recommended movie may be organic. The existing [rating-attribution helper](https://github.com/jwatson8/The-Neural-Network/blob/422f3da8b9343177c709f716f0aa37a9f2dba219/src/database/interactions/rating_attributions.py) matches user/movie/time, with a repository default of 24 hours; this approximation does not identify viewing caused by our recommendation. We cannot demonstrate improved preference, changed viewing behavior, or elimination of a long-term feedback loop from these records. Closing this gap requires client rendering/click/playback-source events linked to request ID, movie and rank, plus a suitable causal design. Server logs alone cannot supply that missing client evidence.
 
-We audit the popularity → exposure → observed interactions → training cycle
-using the process in `feedback_loop_risks.md`. The primary exposure unit is one
-movie occupying a slot in a recorded ranked response. Ordered arrays preserve
-rank. Exposure is an opportunity, not proof of playback or relevance. A watch
-not observed for an unexposed movie is not a negative label.
+**Analysis.** Our observable unit is a movie slot in a server-recorded response, not confirmed client rendering or viewing. All positions count equally. The [audit](https://github.com/jwatson8/The-Neural-Network/blob/422f3da8b9343177c709f716f0aa37a9f2dba219/src/feedback_loops/audit.py) samples at most 20,000 responses by deterministic MD5 ordering of request UUIDs within fixed UTC windows. It exports aggregates, not user-level records. A frozen model artifact (`c95e287c…`) defines the 2,569-title catalog and top 20% popularity head. Metrics are exposure HHI (`sum(title share²)`), the 20 most-exposed titles' slot share, reference-tail share and catalog coverage. Coverage uses the full catalog; individual age-eligible catalogs can be smaller.
 
-**Fundamental attribution limitation.** The telemetry does not establish that
-a user *used* our recommendation: watch/rating events lack the recommendation
-request ID, clicked rank and referral source. Matching a later interaction to
-the same user/movie within a time window can count an organic choice as a
-recommendation outcome. The existing [rating-attribution helper](https://github.com/jwatson8/The-Neural-Network/blob/main/src/database/interactions/rating_attributions.py)
-uses this heuristic; its repository default is 24 hours, not seven days. It
-does not identify incremental viewing caused by the recommendation. We therefore
-cannot demonstrate from these records that this mitigation improves preference,
-changes viewing behavior, or breaks a long-term reinforcing feedback loop.
+The [baseline run](https://github.com/jwatson8/The-Neural-Network/actions/runs/48915800366) covers December 11 01:57:42–December 12 01:57:42 UTC: 745,663 responses, 20,000 sampled, and 7,690 target popularity lists. Those lists exposed 78 titles, gave 71.02% of slots to 20 titles, and gave none to the reference tail. This demonstrates concentration, not causal amplification through retraining.
 
-The narrower observable outcome is the distribution of lists our API records
-returning. This supports an exposure-based risk analysis and post-deployment
-assessment, not an engagement-effect claim. All slots count equally even though
-rank 20 may receive less attention. Closing the attribution gap would require
-client rendering/click/playback-source events carrying request ID, movie and
-rank, plus an appropriate causal design. Server-side logging alone cannot add
-this missing client evidence, and a source-linked click still would not by itself
-prove incremental viewing.
+**Mitigation and deployment.** The [policy](https://github.com/jwatson8/The-Neural-Network/blob/422f3da8b9343177c709f716f0aa37a9f2dba219/src/service/feedback_exploration.py) keeps ranks 1–19 and uniformly chooses one unseen, age-eligible title outside the popularity head for rank 20. This chosen 5% slot budget is not a learned optimum. Assigned experiments, SVD/content rankings, short lists and empty candidate pools are preserved. Both trained and live histories are excluded. No A/B experiment is required. Nullable `recommendation_serves.feedback_metadata` records application/skip reason, age bracket, original/replacement title, pool size and conditional slot probability; that probability is not a full-list propensity.
 
-The implementation in [exposure audit](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/feedback_loops/audit.py) takes a fixed UTC window,
-counts all routes/model versions, and samples at most 20,000 lists by a
-deterministic MD5 ordering of request UUIDs. It exports aggregates and public
-movie identifiers, not user-level records. A reference artifact freezes the
-catalog and its most-popular 20% (by bundle popularity, ties by ID).
+[Production deployment](https://github.com/jwatson8/The-Neural-Network/actions/runs/48917723905) completed December 12 at 02:16:30 UTC with code `422f3da`. Linux CI passed 800 tests; Docker verified migration, serving, audit and model switching. The active model remained `daily-2026-12-07`; this change modifies serving policy, not trained weights.
 
-We measure slot-concentration HHI (`sum(movie exposure share²)`), share of slots
-occupied by the 20 most-exposed titles, reference-tail exposure share, and catalog
-coverage. Equal-request checkpoints avoid comparing unique-title coverage at
-different sample sizes. We separately inspect licensing-charge distributions and
-their freshness. Charges represent the ingestion implementation's first watch or
-watch after a 24-hour gap, not every play or causal conversions. We report latency
-and mean known recommended-title licensing price; the latter is a price proxy,
-not actual spending or candidate user utility.
+**Post-deployment assessment.** The [manual audit](https://github.com/jwatson8/The-Neural-Network/actions/runs/48918870016) covers 02:16:31–02:23:31 UTC, seven minutes: 4,096 recorded responses and 1,528 eligible popularity lists. All 1,528 recorded `tail_slot`, with no policy errors. Using the largest shared equal-request checkpoint gives:
 
-The [baseline audit run](https://github.com/jwatson8/The-Neural-Network/actions/runs/48915800366)
-measured 2026-12-11 01:57:42 through 2026-12-12 01:57:42 UTC: 745,663 recorded
-responses, with 20,000 sampled and 7,690 non-experiment popularity lists. Those
-lists exposed 78/2,569 titles (3.04% catalog coverage), had HHI 0.03065, and gave
-71.02% of their slots to the 20 most-exposed titles. Reference-tail exposure was
-0%. This demonstrates concentrated exposure, not causal amplification by
-retraining. Their p95 recorded serving duration was 40.34ms, with no sampled
-responses reaching 600ms. The recorded-charge distribution gave 83.54% to the
-reference head, but ingestion was approximately 1h55m behind the audit; it cannot
-establish exposure-caused viewing. Full aggregates and equal-request checkpoints:
-`analysis/feedback_loops/baseline-48915800366.json`.
+| Metric, 1,000 popularity requests per window | Before | After |
+| --- | ---: | ---: |
+| Exposure HHI (lower is less concentrated) | 0.03065 | 0.02866 |
+| Top-20 title slot share | 71.13% | 69.11% |
+| Reference-tail slot share | 0% | 5% |
+| Catalog titles / coverage | 76 / 2.96% | 867 / 33.75% |
 
-[exploration policy](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/service/feedback_exploration.py) implements `popularity_tail_slot_v1`: retain
-ranks 1–19 and uniformly sample an unseen, age-eligible title outside the model's
-top 20% popularity head for rank 20. One slot is a chosen 5% list-position budget,
-not an empirically optimized weight. SVD and LLM-content lists, assigned
-experiments, short lists and requests without eligible candidates are preserved.
-The API uses the same age mask and excludes both trained and live history.
+A [paired reconstruction](https://github.com/jwatson8/The-Neural-Network/blob/422f3da8b9343177c709f716f0aa37a9f2dba219/src/feedback_loops/compare.py) puts each original rank-20 movie back. On the same 1,528 requests, unchanged lists would contain 74 titles versus 1,173 actually returned; top-20 share falls from 70.94% to 68.50%. This isolates mechanical list changes, not unobserved user responses.
 
-An additive nullable `recommendation_serves.feedback_metadata` column records
-the policy, application/skip reason, age bracket, original last movie, selected
-movie, pool size and conditional probability `1/pool_size`. That probability
-describes only the exploratory slot conditional on the filtered pool; it is not
-a propensity for the full list, and no inverse-propensity utility estimate is
-claimed. [comparison implementation](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/feedback_loops/compare.py) reconstructs the unchanged list for a
-paired mechanical exposure comparison on the same requests.
+Recorded p95 serving duration was 40.34ms before and 37.67ms after; neither cohort contained a sampled duration ≥600ms. Mean known recommended-title license price was 0.34988 versus 0.33912, a price proxy, not spending or demonstrated savings. Traffic/load differences prevent attributing latency changes to the policy. Post-window charge data had not arrived: the latest charge was 00:25:18 UTC. Zero retrieved charges does not mean zero viewing or cost.
 
-Production deployment and before/post results are pending. The change is enabled
-by the Compose default `FEEDBACK_EXPLORATION_ENABLED=true`; rollback sets it false
-and recreates the API. The audit workflow checks every six hours and can be run
-manually. It reports concentration warnings at ≥100 sampled target requests and
-≥50% of slots occupied by 20 titles. Those are operational review thresholds,
-not causal proof. It also flags policy errors and ≥600ms sampled responses.
+The trade-offs are possible relevance loss at one low-ranked slot and extra provenance storage. Concentration remains high. The short window, mostly-adult post cohort (1,513/1,528), missing pre-rollout age snapshots and imperfect assignment proxy limit generalization. Before/after differences are observational. Exposure improvement does not establish engagement, better retraining, higher SVD coverage or a broken long-term loop.
 
-The trade-offs are reduced relevance at one low-ranked slot, additional
-provenance storage, and incomplete protection for other ranking routes. Short
-post windows, experiment/age/traffic mix, delayed telemetry and model changes
-limit before/post attribution. Improvements in exposure coverage do not establish
-better satisfaction, increased SVD enrollment, a successful future promotion, or
-removal of a long-term feedback loop.
+The [audit workflow](https://github.com/jwatson8/The-Neural-Network/blob/422f3da8b9343177c709f716f0aa37a9f2dba219/.github/workflows/feedback-audit.yml) runs every six hours and manually at any time. It warns on concentration (≥100 target requests; top-20 share ≥50%), policy errors and sampled ≥600ms responses. The concentration warning remains active. [Rollout/rollback instructions](https://github.com/jwatson8/The-Neural-Network/blob/main/deployment/FEEDBACK_LOOPS.md) and [aggregate evidence](https://github.com/jwatson8/The-Neural-Network/tree/main/planning/Milestone4/analysis/feedback_loops) support reproduction; rollback disables `FEEDBACK_EXPLORATION_ENABLED` and recreates the API.

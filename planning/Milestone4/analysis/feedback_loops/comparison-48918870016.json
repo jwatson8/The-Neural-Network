@@ -1,0 +1,205 @@
+{
+  "before_window": {
+    "start": "2026-12-11T01:57:42.765872+00:00",
+    "end_exclusive": "2026-12-12T01:57:42.765872+00:00"
+  },
+  "after_window": {
+    "start": "2026-12-12T02:16:31+00:00",
+    "end_exclusive": "2026-12-12T02:23:31.427886+00:00"
+  },
+  "baseline_reference_sha256": "c95e287cb544bf5bd1430bf2621d9726f935d7a0eb0243f8cb46001972f5afea",
+  "matched_request_budget": 1000,
+  "matched_before_after": {
+    "hhi": {
+      "before": 0.030648865,
+      "after": 0.028658975,
+      "change": -0.001989890000000001
+    },
+    "effective_titles": {
+      "before": 32.62763564001473,
+      "after": 34.89308323134376,
+      "change": 2.2654475913290284
+    },
+    "top20_share": {
+      "before": 0.71125,
+      "after": 0.6911,
+      "change": -0.02015
+    },
+    "reference_tail_share": {
+      "before": 0.0,
+      "after": 0.05,
+      "change": 0.05
+    },
+    "catalog_coverage": {
+      "before": 0.02958349552355002,
+      "after": 0.3374854028804983,
+      "change": 0.3079019073569483
+    },
+    "unique_titles": {
+      "before": 76,
+      "after": 867,
+      "change": 791
+    }
+  },
+  "paired_after_shadow_vs_actual": {
+    "hhi": {
+      "before": 0.030553027603409996,
+      "after": 0.028292510142265838,
+      "change": -0.0022605174611441577
+    },
+    "effective_titles": {
+      "before": 32.72998057607852,
+      "after": 35.345043439822334,
+      "change": 2.615062863743816
+    },
+    "top20_share": {
+      "before": 0.7093586387434555,
+      "after": 0.6849803664921466,
+      "change": -0.024378272251308952
+    },
+    "reference_tail_share": {
+      "before": 0.0,
+      "after": 0.05,
+      "change": 0.05
+    },
+    "catalog_coverage": {
+      "before": 0.028804982483456597,
+      "after": 0.4565978980147917,
+      "change": 0.42779291553133514
+    },
+    "unique_titles": {
+      "before": 74,
+      "after": 1173,
+      "change": 1099
+    }
+  },
+  "after_applied_requests": 1528,
+  "after_popularity_requests": 1528,
+  "before_p95_ms": 40.34364544786512,
+  "after_p95_ms": 37.674163980409496,
+  "before_license_price_proxy": 0.3498783952551725,
+  "after_license_price_proxy": 0.33912372205866315,
+  "before_source_routes": [
+    {
+      "model_route": "llm_content",
+      "model_version": "daily-2026-12-07",
+      "requests": 415605,
+      "first_request": "2026-12-11 01:57:43.105117+00:00",
+      "last_request": "2026-12-12 01:57:42.061871+00:00"
+    },
+    {
+      "model_route": "popularity_fallback",
+      "model_version": "daily-2026-12-07",
+      "requests": 297723,
+      "first_request": "2026-12-11 01:57:43.117938+00:00",
+      "last_request": "2026-12-12 01:57:42.051181+00:00"
+    },
+    {
+      "model_route": "women_boost_passthrough:llm_content",
+      "model_version": "daily-2026-12-07",
+      "requests": 18512,
+      "first_request": "2026-12-11 01:57:45.065584+00:00",
+      "last_request": "2026-12-12 01:57:33.108094+00:00"
+    },
+    {
+      "model_route": "women_boost:popularity_fallback",
+      "model_version": "daily-2026-12-07",
+      "requests": 13074,
+      "first_request": "2026-12-11 01:57:55.080050+00:00",
+      "last_request": "2026-12-12 01:57:41.195663+00:00"
+    },
+    {
+      "model_route": "collaborative_svd",
+      "model_version": "daily-2026-12-07",
+      "requests": 724,
+      "first_request": "2026-12-11 02:02:33.160774+00:00",
+      "last_request": "2026-12-12 01:56:39.176121+00:00"
+    },
+    {
+      "model_route": "women_boost_passthrough:collaborative_svd",
+      "model_version": "daily-2026-12-07",
+      "requests": 25,
+      "first_request": "2026-12-11 02:55:29.134047+00:00",
+      "last_request": "2026-12-12 00:40:52.053558+00:00"
+    }
+  ],
+  "after_source_routes": [
+    {
+      "model_route": "llm_content",
+      "model_version": "daily-2026-12-07",
+      "requests": 2321,
+      "first_request": "2026-12-12 02:16:31.106983+00:00",
+      "last_request": "2026-12-12 02:23:31.158322+00:00"
+    },
+    {
+      "model_route": "popularity_fallback",
+      "model_version": "daily-2026-12-07",
+      "requests": 1595,
+      "first_request": "2026-12-12 02:16:31.117101+00:00",
+      "last_request": "2026-12-12 02:23:31.192122+00:00"
+    },
+    {
+      "model_route": "women_boost_passthrough:llm_content",
+      "model_version": "daily-2026-12-07",
+      "requests": 103,
+      "first_request": "2026-12-12 02:16:36.154385+00:00",
+      "last_request": "2026-12-12 02:23:24.113801+00:00"
+    },
+    {
+      "model_route": "women_boost:popularity_fallback",
+      "model_version": "daily-2026-12-07",
+      "requests": 73,
+      "first_request": "2026-12-12 02:16:32.075460+00:00",
+      "last_request": "2026-12-12 02:23:31.168483+00:00"
+    },
+    {
+      "model_route": "collaborative_svd",
+      "model_version": "daily-2026-12-07",
+      "requests": 4,
+      "first_request": "2026-12-12 02:16:42.061815+00:00",
+      "last_request": "2026-12-12 02:22:03.093904+00:00"
+    }
+  ],
+  "before_charges": {
+    "distribution": {
+      "exposures": 478083,
+      "unique_titles": 2550,
+      "catalog_coverage": 0.9926041261191125,
+      "hhi": 0.011867201206935641,
+      "effective_titles": 84.26586712084752,
+      "top20_share": 0.4139741425652031,
+      "reference_head_share": 0.8353737740099523,
+      "reference_tail_share": 0.16462622599004775,
+      "out_of_reference_exposures": 0
+    },
+    "priced": 478083,
+    "known_cost": 107207.7074130575,
+    "definition": "Ledger entries: first recorded watch or a watch after a 24-hour gap; not every play or causal conversions"
+  },
+  "after_charges": {
+    "distribution": {
+      "exposures": 0,
+      "unique_titles": 0,
+      "catalog_coverage": 0.0,
+      "hhi": null,
+      "effective_titles": null,
+      "top20_share": null,
+      "reference_head_share": null,
+      "reference_tail_share": null,
+      "out_of_reference_exposures": 0
+    },
+    "priced": 0,
+    "known_cost": 0.0,
+    "definition": "Ledger entries: first recorded watch or a watch after a 24-hour gap; not every play or causal conversions"
+  },
+  "limitations": [
+    "Served lists are exposure proxies; no proof of viewing, relevance, or counterfactual user utility.",
+    "Concentration and exposure/charge alignment are risk signals, not causal proof of a reinforcing loop.",
+    "A low live SVD share does not remove popularity ranking and retraining feedback paths.",
+    "Paired unmodified ranking reconstructs only mechanical exposure changes, not unobserved engagement.",
+    "Compare equal_request_checkpoints; raw unique-title coverage depends on sample size.",
+    "Pre-rollout nonexperiment status is a recorded-assignment proxy; post-rollout exclusion has explicit provenance.",
+    "Latest timestamps indicate freshness, not ingestion completeness; charge data can lag.",
+    "Age brackets before rollout are not snapshotted. Assigned experiments and route/model mix can confound pooled comparisons."
+  ]
+}
