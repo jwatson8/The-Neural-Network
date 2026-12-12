@@ -1,57 +1,30 @@
 # Feedback-loop risks: team breadth analysis
 
-**Owner:** Jace Watson. **Reviewer requested:** Nathan (`cheepsahoy`).
+**Owner:** Jace Watson. **Reviewer:** Nathan (`cheepsahoy`), [PR #96 review](https://github.com/jwatson8/The-Neural-Network/pull/96#discussion_r4896222618).
 
-We used a world-versus-machine analysis: trace the boundary from the model's
-output back to its next training inputs, list assumptions at each boundary,
-then connect each assumption to available telemetry and a mitigation. The table
-is the resulting process artifact.
+We used the world-versus-machine framework: trace recommendations back to future training inputs, identify assumptions at each boundary, and connect each risk to telemetry and a mitigation. This table records the process.
 
-| Boundary | Machine assumption | World behavior / failure mode | Evidence to inspect |
-| --- | --- | --- | --- |
-| Ranked list → user | A highly ranked movie is a useful opportunity | Visibility and rank can drive choices; a missing movie gets no such opportunity | Ordered `recommendation_serves.recommendations`, route and model version |
-| Viewing → telemetry | A positive interaction indicates preference | Watches reflect availability and past exposure as well as taste; non-exposure is not dislike | Licensing-charge proxies and retained interaction timestamps; missingness and ingestion lag |
-| Telemetry → training | Observed users/movies represent preferences | Frequently exposed titles can accumulate more positive user/movie pairs, while unexposed titles remain sparse | `recommender.fit`, selected training snapshots, measured serving-route shares |
-| Training → next list | Better fitted scores reflect better preferences | Popularity is recomputed from positive pairs and reused by fallback and as a content-ranking term; repeated selective exposure can reinforce concentration | Frozen model-popularity head, exposure concentration over time, promotion provenance |
+| Boundary | Assumption and possible failure | Artifact inspected |
+| --- | --- | --- |
+| Ranking → user choice | Ranking reflects preference, but visibility also drives choice | Ordered response lists, route/model counts |
+| Choice → telemetry | Watches indicate taste, but can be organic or exposure-dependent; missing watches are not dislike | Interaction/charge schemas, attribution helper, ingestion freshness |
+| Telemetry → learning | Observed user/movie pairs represent preferences, but unexposed titles remain sparse | `recommender.fit`, training snapshots |
+| Refit → ranking | Scores improve preference estimates, but popularity fallback and the content popularity term reuse selectively observed data | Frozen popularity head, exposure concentration, model provenance |
 
 ```mermaid
 flowchart LR
-  A[Popular titles ranked] --> B[More opportunity to be watched]
-  B --> C[Recorded positive interactions]
+  A[Popular movies ranked] --> B[More viewing opportunity]
+  B --> C[Observed interactions]
   C --> D[Refit popularity / SVD]
   D --> A
-  E[Unexposed titles] --> F[Sparse evidence]
-  F --> E
 ```
 
-The plausible harm is reduced discovery and homogenized choices, with sparse
-data preventing less-exposed movies from demonstrating relevance. This is a
-system-level risk even if SVD serves few requests: popularity fallback and the
-content model's popularity term are also machine outputs. If promoted models do
-not change, telemetry can show concentration and selective observation without
-demonstrating repeated training-driven amplification.
+The plausible harm is reduced discovery: repeatedly exposed titles collect evidence while other titles have little opportunity to demonstrate relevance. The mechanism can operate through fallback/content ranking even when SVD serves few requests. A stationary model's concentrated outputs alone do not establish repeated training-driven amplification.
 
-Our watch/rating logs lack a recommendation request ID or click/referral source.
-A later watch of a recommended title may be organic; temporal matching is an
-approximation, not evidence that the recommendation caused the choice. We can
-audit returned-list concentration, but cannot establish the feedback loop's
-causal effect on viewing from this telemetry alone.
+**Attribution limit:** watch/rating events lack recommendation request, click and referral IDs. A later watch of a recommended movie may be organic. Temporal matching is an approximation, so these records cannot establish recommendation-caused viewing or prove that a mitigation breaks the long-term feedback loop. The observable audit outcome is the distribution of recorded returned lists, not confirmed client rendering or engagement.
 
-The assumptions need not hold equally across populations. Age restrictions
-change eligible catalogs, users with histories have different exclusions, and
-assigned experiments use different policies. We therefore separate serving
-routes, retain model/version counts, exclude assigned experiments from the
-target mitigation, and keep the existing age filter. We do not infer demographics
-or treat unobserved movies as negative preference labels.
+Age eligibility, viewing histories and experiments change users' available movies. We therefore preserve age/history exclusions, separate routes/model versions and exclude assigned experiments from our mitigation. We do not infer demographics or label unexposed movies as disliked.
 
-Our mitigation gives one eligible less-popular title a randomized opportunity at
-rank 20 on non-experiment popularity requests, preserving ranks 1–19. Telemetry
-records the replaced title and conditional selection probability. This reduces
-dependence on historical popularity without pretending that random exposure is
-proof of user preference. Before/post audits measure concentration, catalog
-coverage, route mix, latency and licensing-price proxies; a paired unmodified
-list measures the mechanical exposure change. Engagement, training benefits and
-long-term loop reduction require longer observation and additional causal study.
+The implemented mitigation retains ranks 1–19 and gives one unseen, age-eligible movie outside the popularity head a uniformly selected opportunity at rank 20 on normal popularity requests. It requires no A/B experiment. Logging the original/replacement movie supports a paired exposure comparison. Before/post audits measure concentration, equal-sample catalog coverage, tail share, latency and licensing-price proxies. This reduces reliance on popularity at one slot; preference, viewing and training benefits remain unproven. Client source-link telemetry and a suitable causal design would be needed to investigate those effects.
 
-References: [Chaney et al., algorithmic confounding](https://arxiv.org/abs/1710.11214)
-and [Sculley et al., hidden feedback loops](https://papers.nips.cc/paper_files/paper/2015/file/86df7dcfd896fcaf2674f757a2463eba-Paper.pdf).
+References: [Chaney et al., algorithmic confounding](https://arxiv.org/abs/1710.11214); [Sculley et al., hidden feedback loops](https://papers.nips.cc/paper_files/paper/2015/file/86df7dcfd896fcaf2674f757a2463eba-Paper.pdf).

@@ -1,0 +1,34 @@
+{
+  "deployment_run": "https://github.com/jwatson8/The-Neural-Network/actions/runs/48917723905",
+  "commit_sha": "422f3da8b9343177c709f716f0aa37a9f2dba219",
+  "deployed_at_utc": "2026-12-12T02:16:30.908513Z",
+  "source": "Completed GitHub Actions deployment job 150450127871",
+  "tests": {
+    "passed": 800,
+    "skipped": 26,
+    "platform": "Linux",
+    "docker_verification": "success",
+    "recommendation_smoke_check": "passed"
+  },
+  "verified_tested_image_services": [
+    "api",
+    "daily-model-updater",
+    "stream-retention",
+    "monitoring-worker",
+    "cold-start-worker",
+    "kafka-tunnel",
+    "course-stream"
+  ],
+  "grafana_running": true,
+  "preserved": [
+    "existing model artifact",
+    ".env",
+    "persistent database volumes"
+  ],
+  "review": {
+    "reviewer": "cheepsahoy",
+    "url": "https://github.com/jwatson8/The-Neural-Network/pull/96#discussion_r4896222618",
+    "state": "COMMENTED"
+  },
+  "live_application_probe": "https://github.com/jwatson8/The-Neural-Network/actions/runs/48918385422"
+}
