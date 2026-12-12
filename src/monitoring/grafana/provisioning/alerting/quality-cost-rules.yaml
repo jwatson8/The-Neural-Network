@@ -200,3 +200,74 @@ groups:
           __panelId__: "1"
         labels: {service: licensing, severity: warning}
         isPaused: false
+
+      - uid: gender-fairness-gap-critical
+        title: Gender precision gap is high
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 86400, to: 0}
+            datasourceUid: monitoring-postgres
+            model:
+              datasource: {type: grafana-postgresql-datasource, uid: monitoring-postgres}
+              editorMode: code
+              format: table
+              intervalMs: 1000
+              maxDataPoints: 43200
+              rawQuery: true
+              rawSql: >-
+                WITH boundary AS (
+                  SELECT date_bin('5 minutes', NOW(), TIMESTAMPTZ '1970-01-01') AS bucket_end
+                ), day AS (
+                  SELECT SUM(fairness_women_hit_count)::double precision AS women_hits,
+                    SUM(fairness_women_serve_count)::double precision AS women_serves,
+                    SUM(fairness_men_hit_count)::double precision AS men_hits,
+                    SUM(fairness_men_serve_count)::double precision AS men_serves
+                  FROM monitoring_runs CROSS JOIN boundary
+                  WHERE window_end > boundary.bucket_end - INTERVAL '24 hours'
+                  AND window_end <= boundary.bucket_end
+                  AND window_end = window_start + INTERVAL '5 minutes'
+                ), rates AS (
+                  SELECT women_hits / (20 * women_serves) AS women, men_hits / (20 * men_serves) AS men
+                  FROM day WHERE women_serves >= 1000 AND men_serves >= 1000
+                )
+                SELECT ABS(women - men) / GREATEST(women, men) AS value
+                FROM rates WHERE GREATEST(women, men) > 0
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource: {type: __expr__, uid: __expr__}
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator: {params: [0.15], type: gt}
+                  operator: {type: and}
+                  query: {params: [C]}
+                  reducer: {params: [], type: last}
+                  type: query
+              datasource: {type: __expr__, uid: __expr__}
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        dashboardUid: gender-fairness
+        panelId: 1
+        noDataState: OK
+        execErrState: Alerting
+        for: 1h
+        annotations:
+          summary: Popularity-route precision@20 differs between women and men by over 15%
+          description: The rolling 24-hour relative gap in popularity-route precision@20 between women and men is above 15%, with at least 1,000 serves per gender, for 1 hour. Check the Gender Fairness dashboard for which group is behind and whether serves or hits changed.
+          __dashboardUid__: gender-fairness
+          __panelId__: "1"
+        labels: {service: recommendation-model, severity: critical}
+        isPaused: false

@@ -124,3 +124,20 @@ CREATE TABLE IF NOT EXISTS monitoring_disk_usage (
 );
 -- next
 CREATE INDEX IF NOT EXISTS ix_monitoring_disk_usage_measured_at ON monitoring_disk_usage (measured_at);
+-- next
+ALTER TABLE monitoring_runs
+    ADD COLUMN IF NOT EXISTS fairness_women_serve_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS fairness_women_hit_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS fairness_men_serve_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS fairness_men_hit_count INTEGER NOT NULL DEFAULT 0;
+-- next
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'monitoring_runs'::regclass AND conname = 'ck_monitoring_gender_fairness_counts') THEN
+        ALTER TABLE monitoring_runs ADD CONSTRAINT ck_monitoring_gender_fairness_counts CHECK (
+            fairness_women_serve_count >= 0 AND fairness_men_serve_count >= 0 AND fairness_women_hit_count >= 0 AND fairness_men_hit_count >= 0
+            AND fairness_women_hit_count <= 20 * fairness_women_serve_count
+            AND fairness_men_hit_count <= 20 * fairness_men_serve_count
+        );
+    END IF;
+END $$;

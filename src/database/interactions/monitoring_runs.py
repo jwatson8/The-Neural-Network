@@ -80,6 +80,10 @@ def _result_values(result: MonitorResult, run_id: UUID) -> dict[str, Any]:
         "rejected_invalid_field_count": result.rejections.invalid_field_count,
         "rejected_unknown_movie_count": result.rejections.unknown_movie_count,
         "rejected_total_count": result.rejections.total_count,
+        "fairness_women_serve_count": result.gender_fairness.women_serve_count,
+        "fairness_women_hit_count": result.gender_fairness.women_hit_count,
+        "fairness_men_serve_count": result.gender_fairness.men_serve_count,
+        "fairness_men_hit_count": result.gender_fairness.men_hit_count,
     }
 
 

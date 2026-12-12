@@ -26,6 +26,10 @@ class MonitoringConfig(BaseModel):
     drift_window_hours: int = Field(default=1, gt=0)
     drift_threshold: float = Field(default=0.20, ge=0, le=1)
     drift_min_samples: int = Field(default=100, gt=0)
+    # Gender fairness: each bucket scores popularity-route serves made this many
+    # hours earlier, so every serve has had the full period to collect ratings.
+    fairness_rating_hours: int = Field(default=24, gt=0)
+    fairness_good_rating: int = Field(default=7, ge=1, le=10)
 
     @model_validator(mode="after")
     def check_bucket_coverage(self):
@@ -291,6 +295,29 @@ class RejectionSummary(BaseModel):
         return self
 
 
+class GenderFairnessSummary(BaseModel):
+    """Popularity-route precision@20 inputs by gender for one monitoring bucket.
+
+    Counts cover serves made ``fairness_rating_hours`` before the bucket; a hit
+    is a recommended movie the user rated ``fairness_good_rating`` or higher
+    within that period after the serve. Precision is hits / (20 * serves), so
+    buckets sum into rolling windows.
+    """
+
+    women_serve_count: int = Field(default=0, ge=0)
+    women_hit_count: int = Field(default=0, ge=0)
+    men_serve_count: int = Field(default=0, ge=0)
+    men_hit_count: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def check_hits(self):
+        if self.women_hit_count > 20 * self.women_serve_count:
+            raise ValueError("women_hit_count cannot exceed 20 per serve")
+        if self.men_hit_count > 20 * self.men_serve_count:
+            raise ValueError("men_hit_count cannot exceed 20 per serve")
+        return self
+
+
 class MonitorResult(BaseModel):
     """Complete monitoring payload for one evaluation window."""
 
@@ -303,6 +330,9 @@ class MonitorResult(BaseModel):
     drift: DriftSummary = Field(default_factory=DriftSummary)
     availability: AvailabilitySummary = Field(default_factory=AvailabilitySummary)
     rejections: RejectionSummary = Field(default_factory=RejectionSummary)
+    gender_fairness: GenderFairnessSummary = Field(
+        default_factory=GenderFairnessSummary
+    )
 
     @field_validator("generated_at")
     @classmethod

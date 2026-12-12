@@ -2,6 +2,9 @@
 
 from src.monitoring.calculations.availability import calculate_availability_buckets
 from src.monitoring.calculations.data_drift import calculate_data_drift_buckets
+from src.monitoring.calculations.gender_fairness import (
+    calculate_gender_fairness_buckets,
+)
 
 from src.monitoring.calculations.license_fees import (
     calculate_license_fee_buckets,
@@ -20,6 +23,7 @@ from src.monitoring.calculations.request_latency import (
 __all__ = [
     "calculate_availability_buckets",
     "calculate_data_drift_buckets",
+    "calculate_gender_fairness_buckets",
     "calculate_license_fee_buckets",
     "calculate_license_fees",
     "calculate_live_model_accuracy",

@@ -1,0 +1,219 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "refresh": "5m",
+  "schemaVersion": 42,
+  "tags": [
+    "monitoring",
+    "fairness"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Gender Fairness",
+  "uid": "gender-fairness",
+  "version": 1,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "monitoring-postgres"
+      },
+      "description": "Relative gap in popularity-route precision@20 between women and men: |women - men| / the higher of the two, over the trailing 24 hours of buckets. Each bucket scores serves made 24 hours earlier, with a hit being a recommended movie the user rated 7+ within 24 hours. Shown only with at least 1,000 serves per gender. The orange line is the 5% fairness requirement, a visual indicator only (no alert); above 15% for 1 hour sends a critical alert to Discord.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "min": 0,
+          "unit": "percentunit",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.15
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "monitoring-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH buckets AS (SELECT window_end AS time, fairness_women_hit_count::double precision AS women_hits, fairness_women_serve_count::double precision AS women_serves, fairness_men_hit_count::double precision AS men_hits, fairness_men_serve_count::double precision AS men_serves FROM monitoring_runs WHERE window_end >= CAST($__timeFrom() AS timestamptz) - INTERVAL '24 hours' AND window_end <= CAST($__timeTo() AS timestamptz) AND window_end = window_start + INTERVAL '5 minutes'), series AS (SELECT time, SUM(women_hits) OVER day AS women_hits, SUM(women_serves) OVER day AS women_serves, SUM(men_hits) OVER day AS men_hits, SUM(men_serves) OVER day AS men_serves FROM buckets WINDOW day AS (ORDER BY time RANGE BETWEEN INTERVAL '23 hours 55 minutes' PRECEDING AND CURRENT ROW)), rates AS (SELECT time, CASE WHEN women_serves >= 1000 AND men_serves >= 1000 THEN women_hits / (20 * women_serves) END AS women, CASE WHEN women_serves >= 1000 AND men_serves >= 1000 THEN men_hits / (20 * men_serves) END AS men FROM series) SELECT time, CASE WHEN GREATEST(women, men) > 0 THEN ABS(women - men) / GREATEST(women, men) END AS \"Rolling 24-hour relative gap (alerted)\" FROM rates WHERE time >= CAST($__timeFrom() AS timestamptz) ORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "title": "Popularity Fallback Gender Gap",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "monitoring-postgres"
+      },
+      "description": "Rolling 24-hour popularity-route precision@20 (hits / (20 x serves)) for women and men, from the same buckets as the gap.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "percentunit",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "monitoring-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH buckets AS (SELECT window_end AS time, fairness_women_hit_count::double precision AS women_hits, fairness_women_serve_count::double precision AS women_serves, fairness_men_hit_count::double precision AS men_hits, fairness_men_serve_count::double precision AS men_serves FROM monitoring_runs WHERE window_end >= CAST($__timeFrom() AS timestamptz) - INTERVAL '24 hours' AND window_end <= CAST($__timeTo() AS timestamptz) AND window_end = window_start + INTERVAL '5 minutes'), series AS (SELECT time, SUM(women_hits) OVER day AS women_hits, SUM(women_serves) OVER day AS women_serves, SUM(men_hits) OVER day AS men_hits, SUM(men_serves) OVER day AS men_serves FROM buckets WINDOW day AS (ORDER BY time RANGE BETWEEN INTERVAL '23 hours 55 minutes' PRECEDING AND CURRENT ROW)), rates AS (SELECT time, CASE WHEN women_serves >= 1000 AND men_serves >= 1000 THEN women_hits / (20 * women_serves) END AS women, CASE WHEN women_serves >= 1000 AND men_serves >= 1000 THEN men_hits / (20 * men_serves) END AS men FROM series) SELECT time, women AS \"Women\", men AS \"Men\" FROM rates WHERE time >= CAST($__timeFrom() AS timestamptz) ORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "title": "Popularity Fallback Precision@20 by Gender",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "monitoring-postgres"
+      },
+      "description": "Popularity-route serves scored in each five-minute bucket (made 24 hours before the bucket), by gender.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "monitoring-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_end AS time, fairness_women_serve_count AS \"Women serves\", fairness_men_serve_count AS \"Men serves\" FROM monitoring_runs WHERE $__timeFilter(window_end) AND window_end = window_start + INTERVAL '5 minutes' ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Scored Popularity Serves by Gender",
+      "type": "timeseries"
+    }
+  ]
+}

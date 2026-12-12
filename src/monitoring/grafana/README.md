@@ -29,6 +29,11 @@ records the consumer rejected, and the counts by reason, from `monitoring_runs`.
 Its alerts fire when the rolling 15-minute rate is above 10% (warning) or 20%
 (critical) with at least 100 records consumed.
 
+The **Gender Fairness** dashboard shows the rolling 24-hour popularity-route
+precision@20 for women and men and the relative gap between them, with the 5%
+fairness requirement drawn as a line (a visual indicator only, with no alert).
+A gap above 15% for 1 hour sends a critical alert to Discord.
+
 View service logs with:
 
 ```sh
