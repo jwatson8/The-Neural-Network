@@ -262,8 +262,7 @@ restricted to known minors cannot account for every minor.
 
 This is the key negative result: production telemetry alone cannot
 confirm that zero R-rated titles reached minors. A count for known
-minors would leave out minors whose ages are missing. No production
-count or rate is established here.
+minors would leave out minors whose ages are missing. See analysis in incident report for more details.
 
 The coverage gap limits our ability to classify users and measure
 the filter's real-world reach. It does not mean that unknown-age
