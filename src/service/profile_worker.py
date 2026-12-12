@@ -55,6 +55,10 @@ class InvalidProfileOutput(ValueError):
     """The model returned a response outside the preference output contract."""
 
 
+class ProfileOutputTruncated(InvalidProfileOutput):
+    """The model reached its completion token limit."""
+
+
 def _unique_json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -146,6 +150,8 @@ def generate_profile(client, model_name, likes, dislikes):
     if not response.choices:
         raise InvalidProfileOutput("Model response has no choices")
     choice = response.choices[0]
+    if choice.finish_reason == "length":
+        raise ProfileOutputTruncated("Model reached the preference profile token limit")
     if choice.finish_reason != "stop" or not choice.message.content:
         raise InvalidProfileOutput("Model did not return a complete preference profile")
     try:
@@ -210,7 +216,9 @@ def process_one(store, client, model_name):
                     user_id,
                     type(audit_error).__name__,
                 )
-        if isinstance(error, (UserNotFoundError, InvalidProfileInput, InvalidProfileOutput)):
+        # Allow one retry when the first claim hits the model token limit.
+        retry_truncation = isinstance(error, ProfileOutputTruncated) and job["attempts"] == 1
+        if not retry_truncation and isinstance(error, (UserNotFoundError, InvalidProfileInput, InvalidProfileOutput)):
             # The serving path already falls back for missing profiles. Removing
             # only the job also preserves any valid profile already on file.
             try:

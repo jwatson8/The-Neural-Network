@@ -3,6 +3,7 @@
 import io
 import json
 import os
+from datetime import UTC, timedelta
 from http.client import HTTPResponse
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -48,7 +49,7 @@ CASES = [
     ("extra_key", record(), output(note="extra"), "stop", (1, None, False, "movie-21")),
     ("wrong_output_type", record(), output(positive=42), "stop", (1, None, False, "movie-21")),
     ("long_output", record(), output("a" * 513), "stop", (1, None, False, "movie-21")),
-    ("incomplete", record(), output(), "length", (1, None, False, "movie-21")),
+    ("incomplete", record(), output(), "length", (1, None, True, "movie-21")),
     ("model_timeout", record(), TimeoutError(), "stop", (1, None, True, "movie-21")),
     ("lookup_timeout", TimeoutError(), None, "stop", (0, None, True, "movie-21")),
 ]
@@ -151,6 +152,36 @@ def test_worker_security_matrix(store, monkeypatch, name, payload, content, fini
         "succeeded" if positive is not None else "failed"
     ]
     assert [row.status for row in usage] == expected_usage
+
+
+@pytest.mark.parametrize("second_finish,existing,expected", [
+    ("stop", None, {"positive": "action", "negative": "drama"}),
+    ("length", None, None),
+    ("length", {"positive": "drama", "negative": ""}, {"positive": "drama", "negative": ""}),
+])
+def test_token_limit_retry_is_bounded(store, monkeypatch, second_finish, existing, expected):
+    store.enqueue(USER_ID)
+    if existing is not None:
+        store.save_profile(USER_ID, **existing)
+        store.enqueue(USER_ID)
+    _, profile, job, _ = run_case(store, monkeypatch, record(), '{"positive":', "length")
+    assert profile == existing
+    assert job.status == "pending" and job.attempts == 1
+    assert job.last_error == "ProfileOutputTruncated"
+    assert store.claim_next() is None
+
+    retry_time = job.next_attempt_at + timedelta(seconds=1)
+    if retry_time.tzinfo is None:
+        retry_time = retry_time.replace(tzinfo=UTC)
+    monkeypatch.setattr(cold_start_jobs, "utc_now", lambda: retry_time)
+    second_content = output() if second_finish == "stop" else '{"positive":'
+    _, profile, job, first_id = run_case(store, monkeypatch, record(), second_content, second_finish)
+    assert profile == expected
+    assert job is None
+    assert first_id == ("movie-1" if second_finish == "stop" else "movie-2" if existing else "movie-21")
+    assert sorted(row.status for row in llm_usage.list_records()) == (
+        ["failed", "succeeded"] if second_finish == "stop" else ["failed", "failed"]
+    )
 
 
 def test_rejected_generation_preserves_existing_profile(store, monkeypatch):
