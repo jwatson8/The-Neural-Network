@@ -22,6 +22,25 @@ movie occupying a slot in a recorded ranked response. Ordered arrays preserve
 rank. Exposure is an opportunity, not proof of playback or relevance. A watch
 not observed for an unexposed movie is not a negative label.
 
+**Fundamental attribution limitation.** The telemetry does not establish that
+a user *used* our recommendation: watch/rating events lack the recommendation
+request ID, clicked rank and referral source. Matching a later interaction to
+the same user/movie within a time window can count an organic choice as a
+recommendation outcome. The existing [rating-attribution helper](https://github.com/jwatson8/The-Neural-Network/blob/main/src/database/interactions/rating_attributions.py)
+uses this heuristic; its repository default is 24 hours, not seven days. It
+does not identify incremental viewing caused by the recommendation. We therefore
+cannot demonstrate from these records that this mitigation improves preference,
+changes viewing behavior, or breaks a long-term reinforcing feedback loop.
+
+The narrower observable outcome is the distribution of lists our API records
+returning. This supports an exposure-based risk analysis and post-deployment
+assessment, not an engagement-effect claim. All slots count equally even though
+rank 20 may receive less attention. Closing the attribution gap would require
+client rendering/click/playback-source events carrying request ID, movie and
+rank, plus an appropriate causal design. Server-side logging alone cannot add
+this missing client evidence, and a source-linked click still would not by itself
+prove incremental viewing.
+
 The implementation in [exposure audit](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/feedback_loops/audit.py) takes a fixed UTC window,
 counts all routes/model versions, and samples at most 20,000 lists by a
 deterministic MD5 ordering of request UUIDs. It exports aggregates and public

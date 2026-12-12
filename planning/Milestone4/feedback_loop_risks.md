@@ -31,6 +31,12 @@ content model's popularity term are also machine outputs. If promoted models do
 not change, telemetry can show concentration and selective observation without
 demonstrating repeated training-driven amplification.
 
+Our watch/rating logs lack a recommendation request ID or click/referral source.
+A later watch of a recommended title may be organic; temporal matching is an
+approximation, not evidence that the recommendation caused the choice. We can
+audit returned-list concentration, but cannot establish the feedback loop's
+causal effect on viewing from this telemetry alone.
+
 The assumptions need not hold equally across populations. Age restrictions
 change eligible catalogs, users with histories have different exclusions, and
 assigned experiments use different policies. We therefore separate serving
