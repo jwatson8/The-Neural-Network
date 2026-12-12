@@ -1,10 +1,10 @@
 # Owned feedback-loop analysis and mitigation
 
-**Owner:** Jace Watson. **Reviewer:** Nathan (`cheepsahoy`), review requested;
-review completion and PR link will be recorded with the measured results.
+**Owner:** Jace Watson. **Reviewer:** Nathan (`cheepsahoy`),
+review requested on [PR #96](https://github.com/jwatson8/The-Neural-Network/pull/96). A completed human review is not yet claimed.
 
-This is a working analysis until baseline and post-deployment evidence are
-attached. It must not be submitted as proof of deployment or effectiveness.
+The production baseline is measured; deployment and post-deployment assessment
+are still pending in this draft.
 
 The first real VM inventory, ending 2026-12-12 01:38:45 UTC, contains 745,738
 requests in 24 hours: 751 SVD-based (0.10%), 311,045 popularity-based (41.71%)
@@ -22,7 +22,7 @@ movie occupying a slot in a recorded ranked response. Ordered arrays preserve
 rank. Exposure is an opportunity, not proof of playback or relevance. A watch
 not observed for an unexposed movie is not a negative label.
 
-The implementation in `src/feedback_loops/audit.py` takes a fixed UTC window,
+The implementation in [exposure audit](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/feedback_loops/audit.py) takes a fixed UTC window,
 counts all routes/model versions, and samples at most 20,000 lists by a
 deterministic MD5 ordering of request UUIDs. It exports aggregates and public
 movie identifiers, not user-level records. A reference artifact freezes the
@@ -37,7 +37,19 @@ watch after a 24-hour gap, not every play or causal conversions. We report laten
 and mean known recommended-title licensing price; the latter is a price proxy,
 not actual spending or candidate user utility.
 
-`src/service/feedback_exploration.py` implements `popularity_tail_slot_v1`: retain
+The [baseline audit run](https://github.com/jwatson8/The-Neural-Network/actions/runs/48915800366)
+measured 2026-12-11 01:57:42 through 2026-12-12 01:57:42 UTC: 745,663 recorded
+responses, with 20,000 sampled and 7,690 non-experiment popularity lists. Those
+lists exposed 78/2,569 titles (3.04% catalog coverage), had HHI 0.03065, and gave
+71.02% of their slots to the 20 most-exposed titles. Reference-tail exposure was
+0%. This demonstrates concentrated exposure, not causal amplification by
+retraining. Their p95 recorded serving duration was 40.34ms, with no sampled
+responses reaching 600ms. The recorded-charge distribution gave 83.54% to the
+reference head, but ingestion was approximately 1h55m behind the audit; it cannot
+establish exposure-caused viewing. Full aggregates and equal-request checkpoints:
+`analysis/feedback_loops/baseline-48915800366.json`.
+
+[exploration policy](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/service/feedback_exploration.py) implements `popularity_tail_slot_v1`: retain
 ranks 1–19 and uniformly sample an unseen, age-eligible title outside the model's
 top 20% popularity head for rank 20. One slot is a chosen 5% list-position budget,
 not an empirically optimized weight. SVD and LLM-content lists, assigned
@@ -49,7 +61,7 @@ the policy, application/skip reason, age bracket, original last movie, selected
 movie, pool size and conditional probability `1/pool_size`. That probability
 describes only the exploratory slot conditional on the filtered pool; it is not
 a propensity for the full list, and no inverse-propensity utility estimate is
-claimed. `src/feedback_loops/compare.py` reconstructs the unchanged list for a
+claimed. [comparison implementation](https://github.com/jwatson8/The-Neural-Network/blob/feature/m4-feedback-loops/src/feedback_loops/compare.py) reconstructs the unchanged list for a
 paired mechanical exposure comparison on the same requests.
 
 Production deployment and before/post results are pending. The change is enabled
