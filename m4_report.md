@@ -186,6 +186,10 @@ It also includes a [new Grafana dashboard](https://github.com/jwatson8/The-Neura
 
 Tests for the counts, persistence, alert and dashboard are in [test_gender_fairness.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/monitoring/tests/test_gender_fairness.py).
 
+Photos of new dashboard here.
+![Gender gap panel](planning/Milestone4/analysis/gender_fairness/screenshot-genderGap.png)
+![Precision@20 by gender panel](planning/Milestone4/analysis/gender_fairness/screenshot-PrecisionCompare.png)
+
 ## Feedback Loops - Breaking the Cycle
 **Owner:** Jace Watson. **Reviewer:** Nathan (`cheepsahoy`), [review comment on PR #96](https://github.com/jwatson8/The-Neural-Network/pull/96#discussion_r4896222618).
 
