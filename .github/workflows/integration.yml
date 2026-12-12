@@ -97,6 +97,7 @@ jobs:
       - run: curl --fail --max-time 0.6 http://127.0.0.1:8082/recommend/1
       - name: Exercise the copied read-only audit against isolated PostgreSQL
         run: |
+          mkdir -p reports
           docker cp src/feedback_loops/audit.py "$(docker compose ps -q api):/tmp/feedback-audit-smoke.py"
           docker compose exec -T -e PYTHONPATH=/app api python /tmp/feedback-audit-smoke.py --hours 1 --label ci > reports/feedback-ci-audit.json
           python -c 'import json; r=json.load(open("reports/feedback-ci-audit.json")); assert r["audit_version"]=="feedback_exposure_v1"; assert "popularity_nonexperiment" in r["groups"]'
