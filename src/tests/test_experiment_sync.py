@@ -27,12 +27,21 @@ NOW = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
 BOOST = ExperimentSpec('women-boost', 'women_popularity_boost', Decimal('1'), Decimal('0.5'))
 
 
+def boost_spec_file(case) -> str:
+    """A temporary declaration, so tests do not depend on the shipped experiment.json."""
+    directory = tempfile.TemporaryDirectory()
+    case.addCleanup(directory.cleanup)
+    path = Path(directory.name) / 'experiment.json'
+    path.write_text(json.dumps({'name': 'women-popularity-boost', 'treatment': 'women_popularity_boost'}))
+    return str(path)
+
+
 class SpecTests(unittest.TestCase):
     def test_valid_and_empty_declarations(self):
         spec = parse_spec({'name': 'x', 'treatment': 'cost_aware_rerank', 'treatment_allocation': '0.25'})
         self.assertEqual(spec, ExperimentSpec('x', 'cost_aware_rerank', Decimal('1'), Decimal('0.25')))
         self.assertEqual(parse_spec({'name': None}), ExperimentSpec(None))
-        self.assertEqual(active.load_spec().treatment, 'women_popularity_boost')  # The shipped file.
+        active.load_spec()  # The shipped file must always parse, whatever it declares.
 
     def test_invalid_declarations(self):
         for payload in ([], {}, {'name': None, 'treatment': 'cost_aware_rerank'}, {'name': ' ', 'treatment': 'cost_aware_rerank'},
@@ -157,11 +166,12 @@ class EndTests(DatabaseCase):
                 active.end(name, now=NOW, report=Mock())
 
     def test_end_command_uses_the_declared_name_and_ignores_the_enable_flag(self):
-        sync(active.load_spec(), 'model-v1', now=NOW, report=Mock())
+        spec = boost_spec_file(self)
+        sync(active.load_spec(Path(spec)), 'model-v1', now=NOW, report=Mock())
         out, err = io.StringIO(), io.StringIO()
         with patch.dict('os.environ', {}, clear=True), redirect_stdout(out), redirect_stderr(err), \
                 patch('src.experimentation.reporting.generate_report'):
-            self.assertEqual(active.main(['end']), 0, err.getvalue())
+            self.assertEqual(active.main(['end', '--spec', spec]), 0, err.getvalue())
         self.assertIn('"action": "ended"', out.getvalue())
         self.assertEqual(self.status('women-popularity-boost'), 'completed')
 
@@ -171,7 +181,7 @@ class CommandTests(DatabaseCase):
         out, err = io.StringIO(), io.StringIO()
         with patch.dict('os.environ', env, clear=True), redirect_stdout(out), redirect_stderr(err), \
                 patch('src.experimentation.reporting.generate_report'):
-            code = active.main(['sync'])
+            code = active.main(['sync', '--spec', boost_spec_file(self)])
         return code, out.getvalue(), err.getvalue()
 
     def test_disabled_experiments_skip_without_database_access(self):

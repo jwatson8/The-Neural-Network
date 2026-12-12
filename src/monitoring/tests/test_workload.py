@@ -9,6 +9,7 @@ from src.monitoring import workload
 from src.monitoring.schemas import (
     AvailabilitySummary,
     DriftSummary,
+    GenderFairnessSummary,
     LicensingSummary,
     LLMSummary,
     LatencySummary,
@@ -48,6 +49,9 @@ class MonitoringWorkloadTests(unittest.TestCase):
         self.rejections = RejectionSummary(
             kafka_record_count=10, malformed_line_count=2, unknown_movie_count=1
         )
+        self.gender_fairness = GenderFairnessSummary(
+            women_serve_count=3, women_hit_count=2, men_serve_count=9, men_hit_count=7
+        )
 
     def _summaries(self, value):
         return lambda windows, _config: {window.start: value for window in windows}
@@ -85,6 +89,10 @@ class MonitoringWorkloadTests(unittest.TestCase):
             "calculate_rejection_buckets",
             side_effect=self._summaries(self.rejections),
         ), patch.object(
+            workload,
+            "calculate_gender_fairness_buckets",
+            side_effect=self._summaries(self.gender_fairness),
+        ), patch.object(
             workload.monitoring_runs, "upsert_many", return_value=saved
         ) as upsert:
             returned = workload.run_monitoring_workload(self.config)
@@ -100,6 +108,9 @@ class MonitoringWorkloadTests(unittest.TestCase):
             all(result.availability == self.availability for result in results)
         )
         self.assertTrue(all(result.rejections == self.rejections for result in results))
+        self.assertTrue(
+            all(result.gender_fairness == self.gender_fairness for result in results)
+        )
 
     def test_existing_history_still_reconciles_only_the_latest_hour(self):
         config = MonitoringConfig(backfill_hours=2)

@@ -1,0 +1,160 @@
+# Anticipating Risks
+## Fairness - Gender
+### Process
+To identify fairness requirements, we began by examining the potential harms associated with our recommendation service, the demographic attributes available to us, and the mechanisms through which user behavior could introduce biases into our serving architecture. We then considered competing definitions of fairness and evaluated their compatibility with our broader system goals. This process informed our decision to prioritize an empirical audit of gender-based disparities in recommendation quality.
+
+## Protected Attributes
+Although our information about users are relatively sparse, one bit of information we do have access to is gender. Gender is an optional category that user's might include in their profiles, self-identifying as either male or female. Both our ML-svd model and our cold-start LLM-absed approach ignores gender (gender is not a trainable element in either, which means at least for our ML-training pipeline we embrace a philisophy of anti-classification). This does not guarantee that our system is free from gender-based discrepancies.
+
+### Possible Harm
+One possible harm might be that our reccomendation system might be weigted to preference movies that males enjoy moreso than females enjoy, or vice versa. This is a harm of outcomes because it means that our service provides disproportionate and gendered outcomes to one gender over another.
+
+### Bias Sources
+There are multiple sources of where this bias might come from. This bias might operate at mulitple levels in our system. Given that weightings are generated accross two of our serving platforms (SVD, popularity fallback) from historic user watch events if our user base has a gender discrepancy (e.g., most of our users are male, or most of our users are female) or watch events are gendered (e.g., males watch more movies than women, or women watch more movies than men) if there are gender discrepancies in movie preferences that fan infect the entire inference pipeline.
+
+### Conflicting Fairness Goals
+There are at least two types of fairness goals in conflict here.
+
+- Equality: all people should be treated equally, regardless of their gender. The existing serving-pipeline can be said to prioritize this system because we do not make concious decisions that prioritize men-or-women. The system learns from viewing events in the aggregate, and then fetches reccomendations on those viewing events.
+
+- Equity: all people should recieve roughly equivlent outcomes, regardless of their gender. This approach *might* not describe our current system. If it turns out that there is a gender discrepancy in our current serving pipeline then one solution might be provide different serving pipelines between men and women. This would violate equal treatment (as well as a gender-blind philosophy of anti-classification), in the name of resolving disparate outcomes.
+
+## System Goals
+The relevent question here is whether or not it is appropriate to consider gender in our serving architecture. If there are disparate gendered outcomes, then it may make sense to do so. Why? Particularly because, as a business, we are interested in providing content that users want to watch. If it turns out that there are real gendered-differences in movie preferences, then accounting for the user's gender better alligns with our business goals and the user's experience. On the other hand, there is a risk for *representaitonal harm* by contributing to stereotypes that "men like these movies" and "women like these movies." 
+
+Broadly, if user experience improves, some-level of stereotyping can be permitted on the grounds that classification is *voluntary*. If a user does not agree with the classification they recieve, then they can simply change their stated gender to embrace an alternative stream of movies. We might also allow users to "opt-out" of gender-informed reccomendations (although the problem identifies that there may simply be no such thing as a "gender-neutral" option because we are gendered beings).
+
+### Plausible Measure
+To test this, we should perform an audit of our *male* and *female* viewers, and see to what extent our serving pipelines provides disparate outcomes to them.
+
+Measurably, we should ask: among users with a known gender receiving popularity-based recommendations, womne's mean precision@20 should be at least 95% of men's (a gap of at most 5%) measured over the same evaluation window for both groups with a 95% confidence interval.
+
+This measurement connects to *equity* and attempts to reduce *disparate outcomes* particularly by focussing on parity in reccomendation quality. It seeks to ensure that recommendations provided to men and women are approximately equally likely to be relevant.
+
+### Possible Sollutions
+In addition to fixing the pipeline, one possible improvement could also involve monitoring.
+
+*Continuous Fairness Monitoring*: We could periodically calculate subgroup performance metrics and alert developers when disparities exceed established thresholds. This would help detect emerging disparities caused by changes in user demographics, viewing behavior, or the movie catalog. If users add more demographic information about themselves, the monitoring environment could expand to consider other categories.
+
+# Owned Analysis and Mitigation
+## Fairness - Gender Based Discrepancies 
+- *Owner*: Nathan
+- *Reviewer*: Alvajoy
+- *Analysis artifacts*: [planning/Milestone4/analysis/gender_fairness](https://github.com/jwatson8/The-Neural-Network/tree/main/planning/Milestone4/analysis/gender_fairness)
+
+### Initial Investigation and Results
+Initial investigations into the problem were complciated by the fact that our system did not currently save user-information outside of their age. This required modifying the serving-pipeline to record user gender, as well as backfilling. The backfill changes can be [found here](https://github.com/jwatson8/The-Neural-Network/commit/1f6148d94304ba4d0ce21faf0069041e19da6b9b).
+
+After backfilling user details, it was possible to analyze our system. Outside of the single-day framework detailed, we investigated the historical discrepancy between male and female reccomendations. Initial data inspection took severy serve from `2026-11-20` to `2026-12-01`. This window was chosen because every serve had a full 7-days of ratings ingested afterwards, and earlier dates had partial or missing ratings (12-01 was the date of our disk incident that complicated our system). For each serve (one top-20 list), a hit is a recommended movie the user rated 7–10 within 7 days after the serve; precision@20 = hits ÷ 20. Each user's serves were averaged first, then averaged across users within each gender.
+
+We then averaged these differences accross users in gender, and calculated the gender gap between our serving infrastructure. The audit query is [1_gender_audit.sql](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/analysis/gender_fairness/1_gender_audit.sql).
+
+#### Gender gap F minus M (percentage points ± 95% CI; * = CI excludes 0)*
+| population | model | gap (F-m) | women P@20| Men P@20 | W / M |
+| --- | --- | --- | --- | --- | --- |
+| all users  | collaborative_svd   | 0.01 ± 0.75    | 7.04 | 7.03 | 1.00 |
+| all users  | llm_content         | 0.09 ± 0.04 *  | 6.68 | 6.58 | 1.02 |
+| all users  | popularity_fallback | -0.70 ± 0.06 * | 8.97 | 9.67 | 0.93 |
+| adults 18+ | collaborative_svd   | 0.04 ± 0.76    | 7.07 | 7.04 | 1.00 |
+| adults 18+ | llm_content         | 0.10 ± 0.04 *  | 6.68 | 6.58 | 1.02 |
+| adults 18+ | popularity_fallback | -0.69 ± 0.06 * | 9.00 | 9.69 | 0.93 |
+
+The results indicated that most of our models did not have a large gap, but that popularity_fallback did. Women scored worse than men on the critical metric which was precision.
+
+- *Why?*: Popularity fallback uses most popular movies. Because our user-base was overwhelmingly male (83%), this means that "popularity" is broadly a gendered proxy for "popular for males." 
+- Possible reason that the other's *didn't* have a discpreancy: Its possible that even if discpreancies exist in the broader dataset, it is possible that in collaborative filtering users become "silod" in their appropriate gendered orbits (our SVD pipeline still has low enrollment and low sample size CI about .75, so this should not be overstated), or in the LLM route are given movies more aligned to their idiosyncratic tastes. These are simply hypotheses, they are not based on sustained testing. More data and investigations would be needed to confirm or deny them.
+
+Based on these findings, in addition to monitoring, I proposed adjusting the recommendations for popularity fallback to be gender-aware for women.
+
+### A/B Experimentation and Results
+My proposed mitigation sought to boost the likelihood that our popoularity fallback would produce desireable reccomendations for women. Because the popularity list was built mostly from men's activity, I considered for for women we rerank its top 100 movies. A movie moves up based on how many of all women's 7+ ratings it received, which is a measure of what women both watch and like. This produced a possible [boost treatment](https://github.com/jwatson8/The-Neural-Network/blob/main/src/experimentation/data/women_popularity_boost.json) that could be used to improve the popularity of movies relative to women. The per-movie counts behind it were exported with [2_export_boost_counts.sql](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/analysis/gender_fairness/2_export_boost_counts.sql), and the offline comparison of candidate boosts is in [offline_boost/compare.py](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/analysis/gender_fairness/offline_boost/compare.py).
+
+Rather than roll-this change out to all users, we used the service's existing experimentation infrastructure to implement an A/B test that used this boost. We targeted **50%** of women in our user-base for the experiment, and put half in the control condition and half in the experimental condition. In effect, 1/4 of female users were given the experimental condition. Eligible users in the A/B test were **only women**, and the proposed experiment should have no effects on men using the platform because they are given the existing serving infrastructure. 
+
+For women in the treatment/ experimental condition the change to serving, using the popularity boost file linked above, is as follows:
+`score = popularity + 0.2 * ln(movie's share of all 7+ ratings given by women)`
+
+Implementation of this treatment can be [found here](https://github.com/jwatson8/The-Neural-Network/blob/main/src/service/women_boost_treatment.py).
+
+The experiment ran from `2026-12-10:10:00AM` to `2026-12-11:05:00PM`. A rating counted as a "hit" if it came any time after the serve and before the period ended. That's shorter than the audit's 7 days, so the absolute numbers are lower and only comparisons within the experiment are valid. Grouping was done by the user's assignment (treatment vs control) and only examined the popularity route. The results below come from [3_experiment_precision.sql](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/analysis/gender_fairness/3_experiment_precision.sql):
+
+#### precision@20 by group (% ± 95% CI)
+| grp | users | serves | precision_at_20 |
+| --- | --- | --- | --- |
+| men                 | 201118 | 348449 | 2.33 ± 0.01 |
+| women: control      |  10131 |  17593 | 2.22 ± 0.05 | 
+| women: not enrolled |  20523 |  35362 | 2.23 ± 0.04 |
+| women: treatment    |  10223 |  17725 | 2.20 ± 0.05 |
+
+
+#### precision@20 comparisons (percentage points ± 95% CI; * = CI excludes 0; relative change in brackets)
+
+| treatment_minus_control | control_minus_men | treatment_minus_men | share_of_gap_closed |
+| --- | --- | --- | --- |
+| -0.02 ± 0.07 (-  1%) | -0.11 ± 0.05 * (-  5%) | -0.13 ± 0.05 * (-  6%) | -14%
+
+
+#### Fit: share of each user's 7-10 ratings in the period that the list recommended first
+| grp | users | good_ratings | fit |
+| --- | --- | --- | --- |     
+| men                 | 119532 |       164030 | 74.79 ± 0.23 |
+| women: control      |   5830 |         7952 | 73.76 ± 1.04 |
+| women: not enrolled |  11857 |        16080 | 74.20 ± 0.72 |
+| women: treatment    |   5971 |         8046 | 72.89 ± 1.04 |
+
+| treatment_minus_control |  control_minus_men   |  treatment_minus_men |
+| --- | --- | --- |  
+| -0.87 ± 1.47 (-  1%) | -1.03 ± 1.07 (-  1%) | -1.90 ± 1.06 * (-  3%)|
+
+Unfortunately, the experiment failed to demonstrate an improvement in recommendation quality for women. Although the treatment group had marginally lower Precision@20 than the control group, this difference was not statistically significant. Consequently, we cannot conclude that the intervention improved or worsened recommendation quality. 
+
+Investigating why there didn't seem to be much of a difference, our investigation into popularity fallback found that the effect of the treatment mostly overlapped with the control list, and to the extent it offered new suggestions those movies were generally placed at the lower half of the list. The tables below come from [4_experiment_lists.sql](https://github.com/jwatson8/The-Neural-Network/blob/main/planning/Milestone4/analysis/gender_fairness/4_experiment_lists.sql).
+
+#### Popularity lists differ between users only by already-seen and age-blocked movies.
+|    arm    | serves | distinct_lists | pct_most_common_list |
+| --- | --- | --- | --- |
+| control   |  17593 |          11125 |                  1.1 |
+| treatment |  17725 |          10963 |                  0.8 |
+
+
+#### Movies whose exposure changed most (% of serves containing it, average position)
+| movie_id | pct_control | pct_treatment | pos_control | pos_treatment |
+| --- | --- | --- | --- | --- |
+| m*a*s*h+1970                                          |         0.0 |          88.1 |        19.2 |          13.4 |
+| thirty+two+short+films+about+glenn+gould+1993         |        31.8 |          96.1 |        17.0 |          11.3 |
+| return+of+the+jedi+1983                               |        59.5 |           2.3 |        15.5 |          13.2 |
+| misery+1990                                           |        15.7 |          65.8 |        17.8 |          15.3 |
+| the+fugitive+1993                                     |        70.6 |          24.7 |        14.9 |          17.3 |
+| saving+private+ryan+1998                              |        37.2 |           0.1 |        16.8 |          18.9 |
+| the+lord+of+the+rings+the+two+towers+2002             |        76.6 |          43.0 |        14.4 |          16.5 |
+| terminator+2+judgment+day+1991                        |        90.7 |          66.9 |        10.1 |          15.3 |
+| fargo+1996                                            |        49.8 |          30.2 |        16.2 |          17.3 |
+| the+sixth+sense+1999                                  |         3.6 |          20.1 |        16.6 |          17.3 |
+| fight+club+1999                                       |        19.7 |           3.6 |        17.5 |          18.6 |
+| sense+and+sensibility+1995                            |         1.4 |          16.9 |        11.3 |          16.6 | 
+| the+empire+strikes+back+1980                          |        91.0 |          78.8 |        11.7 |          14.1 |
+| american+beauty+1999                                  |        24.1 |          36.2 |        17.3 |          16.9 |
+| the+lord+of+the+rings+the+return+of+the+king+2003     |        86.6 |          74.8 |        13.1 |          14.7 |
+| toy+story+1995                                        |        45.2 |          56.8 |        15.0 |           7.7 |
+| dances+with+wolves+1990                               |        12.2 |           0.8 |        17.3 |          16.6 |
+| throne+of+blood+1957                                  |         0.0 |          11.1 |             |          18.0 |
+| heathers+1988                                         |        86.4 |          95.3 |        13.7 |          10.5 |
+| the+lord+of+the+rings+the+fellowship+of+the+ring+2001 |        64.8 |          56.7 |        15.3 |          15.7 | 
+| die+hard+with+a+vengeance+1995                        |         7.6 |           0.0 |        18.1 |               |
+| the+princess+bride+1987                               |         1.6 |           9.2 |        11.8 |          16.4 |
+| ed+wood+1994                                          |        45.6 |          51.4 |        16.5 |          16.2 |
+| taxi+driver+1976                                      |         5.7 |           0.0 |        18.3 |          19.9 |
+| one+flew+over+the+cuckoos+nest+1975                   |         0.1 |           5.3 |        19.4 |          18.5 |
+
+It is possible that the treatment might work over a greater measurement period (i.e., extending the window to a week instead of a day), but at least for the stated measurement the treatment fails and based on the available evidence, we would not recommend deploying this intervention to the broader user population. Future interventions might normalize the lift by measuring how disproportionately popular a movie is among women relative to the overall population i.e. 
+` Lift = P( m | female positive rating) / P (m | Positive rating)`, although offline tests for this data didn't seem super promising. Another approach might be stronger smoothing, e.g., add pseudo-ratings at the average rate, or only boost movies with at least N ratings from women, so that a few enthusiastic ratings can't push a niche film like Thirty Two Short Films About Glenn Gould into 96% of lists.
+
+ ### Monitoring Infrastructure
+While we think about future improvements, we have added a monitoring infrastructure.
+
+The monitoring infrastructure [adds new columns](https://github.com/jwatson8/The-Neural-Network/blob/main/src/database/migrations/add_monitoring_schema.sql) and a [calculation](https://github.com/jwatson8/The-Neural-Network/blob/main/src/monitoring/calculations/gender_fairness.py) to the monitoring worker's [workload](https://github.com/jwatson8/The-Neural-Network/blob/main/src/monitoring/workload.py). Every five minutes, the worker [counts](https://github.com/jwatson8/The-Neural-Network/blob/main/src/database/interactions/gender_fairness_counts.py) the popularity fallback serves and hits for women and men, scoring the serves made 24 hours earlier so that every serve has had a full day to collect ratings (a hit is a recommended movie rated 7+ within those 24 hours). Only the production `popularity_fallback` route is scored.
+
+It also includes a [new Grafana dashboard](https://github.com/jwatson8/The-Neural-Network/blob/main/src/monitoring/grafana/dashboards/gender-fairness.json) that graphs the rolling 24-hour precision@20 for women and men, and the relative gap between them (|women − men| ÷ the higher precision@20). The [alert configuration](https://github.com/jwatson8/The-Neural-Network/blob/main/src/monitoring/grafana/provisioning/alerting/quality-cost-rules.yaml) sends a critical alert to our Discord if that gap stays above 15% for one hour, with at least 1,000 serves per gender. Our 5% fairness requirement is drawn as a line on the graph, a visual indicator of when we are not in compliance, with no alert. This design decision accounts for the fact that we already know the current infrastructure is not in compliance: alerting at 5% would fire constantly, so the alert is reserved for a gap that is getting substantially worse.
+
+Tests for the counts, persistence, alert and dashboard are in [test_gender_fairness.py](https://github.com/jwatson8/The-Neural-Network/blob/main/src/monitoring/tests/test_gender_fairness.py).
+# Incident Response

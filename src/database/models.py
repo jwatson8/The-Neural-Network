@@ -454,6 +454,13 @@ class MonitoringRun(SQLModel, table=True):
             "rejected_total_count AND rejected_total_count <= kafka_record_count",
             name="ck_monitoring_rejection_counts",
         ),
+        CheckConstraint(
+            "fairness_women_serve_count >= 0 AND fairness_men_serve_count >= 0 AND "
+            "fairness_women_hit_count >= 0 AND fairness_men_hit_count >= 0 AND "
+            "fairness_women_hit_count <= 20 * fairness_women_serve_count AND "
+            "fairness_men_hit_count <= 20 * fairness_men_serve_count",
+            name="ck_monitoring_gender_fairness_counts",
+        ),
         Index("ix_monitoring_runs_window", "window_start", "window_end"),
     )
 
@@ -505,6 +512,11 @@ class MonitoringRun(SQLModel, table=True):
     rejected_invalid_field_count: int = Field(default=0, ge=0)
     rejected_unknown_movie_count: int = Field(default=0, ge=0)
     rejected_total_count: int = Field(default=0, ge=0)
+    # Popularity-route precision@20 inputs by gender; see GenderFairnessSummary.
+    fairness_women_serve_count: int = Field(default=0, ge=0)
+    fairness_women_hit_count: int = Field(default=0, ge=0)
+    fairness_men_serve_count: int = Field(default=0, ge=0)
+    fairness_men_hit_count: int = Field(default=0, ge=0)
 
 
 class MonitoringDiskUsage(SQLModel, table=True):

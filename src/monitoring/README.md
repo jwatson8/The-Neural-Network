@@ -9,7 +9,7 @@ them for Grafana. Grafana derives rolling 24-hour views from those buckets.
 monitoring_worker
     -> workload
     -> licensing, LLM, recommendation-quality, request-latency, drift,
-       availability, and Kafka-rejection calculations
+       availability, Kafka-rejection, and gender-fairness calculations
     -> five-minute MonitorResult buckets
     -> monitoring_runs + per-route child rows
     -> Grafana
@@ -42,6 +42,28 @@ need:
 - `rejections.py` counts Kafka course-log records rejected by the consumer,
   one count per `rejected_requests` reason, plus the total, against every
   record the consumer handled in the bucket.
+
+- `gender_fairness.py` counts production popularity-fallback serves and hits
+  by gender, the inputs to precision@20 for women and men.
+
+Gender fairness follows the fairness requirement from the Milestone 4 audit:
+women's and men's popularity-route precision@20 should stay within 5% of each
+other. Each bucket scores the popularity serves made 24 hours before it
+(`fairness_rating_hours`), so every serve has had a full day to collect ratings.
+A hit is a recommended movie the user rated 7+ (`fairness_good_rating`) after
+the serve and within those 24 hours. Only `model_route = 'popularity_fallback'`
+is scored, so experiment treatments (such as `women_boost:popularity_fallback`)
+are excluded, and users without a recorded gender are left out. The counts are
+stored on `monitoring_runs` (`fairness_*_count`). Precision is hits / (20 x
+serves) summed over the window, so buckets add up into rolling views; this
+pools serves rather than averaging per user as the audit did, so heavy users
+weigh more. Grafana's **Gender Fairness** dashboard graphs the rolling 24-hour
+relative gap, |women - men| / the higher precision, with at least 1,000 serves
+per gender. Above 15% for 1 hour sends a critical alert to Discord. The 5%
+fairness requirement is drawn as a line on the dashboard graph, as a visual
+indicator only: crossing it raises no alert. Buckets saved before this
+existed keep zero counts and are ignored, so the 24-hour view fills in over the
+first day after deployment.
 
 Kafka rejections are bucketed by when the consumer handled the record, because
 rejected lines often have no usable timestamp. The denominator,

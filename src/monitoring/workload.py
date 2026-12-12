@@ -7,6 +7,7 @@ from src.monitoring.buckets import floor_to_bucket, utc_datetime, windows_betwee
 from src.monitoring.calculations import (
     calculate_availability_buckets,
     calculate_data_drift_buckets,
+    calculate_gender_fairness_buckets,
     calculate_license_fee_buckets,
     calculate_live_model_accuracy_buckets,
     calculate_llm_buckets,
@@ -60,6 +61,7 @@ def run_monitoring_workload(config: MonitoringConfig):
     drift = calculate_data_drift_buckets(windows, config)
     availability = calculate_availability_buckets(windows, config)
     rejections = calculate_rejection_buckets(windows, config)
+    gender_fairness = calculate_gender_fairness_buckets(windows, config)
     results = [
         MonitorResult(
             generated_at=generated_at,
@@ -71,6 +73,7 @@ def run_monitoring_workload(config: MonitoringConfig):
             drift=drift[window.start],
             availability=availability[window.start],
             rejections=rejections[window.start],
+            gender_fairness=gender_fairness[window.start],
         )
         for window in windows
     ]
